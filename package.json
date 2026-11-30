@@ -5859,8 +5859,14 @@
     "esbuild": "^0.28.1",
     "ovsx": "^1.0.2",
     "patch-package": "8.0.1",
-    "rimraf": "^6.0.1",
+    "rimraf": "^6.1.4",
     "typescript": "^5.8.2",
     "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "glob": "^14.0.7",
+      "minimatch": "^11.0.10"
+    }
   }
 }
