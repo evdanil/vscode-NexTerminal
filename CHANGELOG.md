@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.325] — 2026-11-30
+
+### Fixed
+
+- **SSH typing no longer lags on devices such as Cisco IOS XE and NX-OS (#353).** Every typed character could wait an extra 40 ms or more for its echo, because the device acknowledged each keystroke only when its delayed-acknowledgement timer expired. SSH connections now turn off Nagle's algorithm (`TCP_NODELAY`), as OpenSSH and PuTTY do. This covers direct connections and connections through a jump host, SOCKS5 proxy or HTTP CONNECT proxy, and the SFTP and port forwarding that share them.
+
 ## [2.8.324] — 2026-11-25
 
 ### Fixed

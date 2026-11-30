@@ -921,6 +921,20 @@ export class Ssh2Connector implements SshConnector {
       if (signal?.aborted) { onExternalAbort(); return; }
       try {
         client.connect(config!);
+        // Disable Nagle on the socket this login runs over (issue #353). The
+        // bundle ships ssh2 without its native crypto addon, so its pure-JS
+        // ciphers hand each SSH packet to the socket in 2–4 writes (ciphertext,
+        // then MAC or tag). With Nagle on, the trailing MAC waits for the
+        // peer's ACK of the first piece; the peer cannot verify — let alone
+        // echo — a packet without its MAC, so it ACKs only when its
+        // delayed-ACK timer fires, adding 40 ms or more to every keystroke.
+        // Called after connect() because ssh2 only binds `_sock` there (its
+        // own socket for a direct dial, or the SOCKS5 / HTTP CONNECT socket
+        // passed as `sock`); before that the call is silently dropped. ssh2
+        // skips a stream with no setNoDelay, such as a jump host's forwarded
+        // channel: that hop rides the jump login's own socket, which got this
+        // call when that login connected.
+        client.setNoDelay(true);
       } catch (error) {
         cleanupAuthentication();
         settled = true;
