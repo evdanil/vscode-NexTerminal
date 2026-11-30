@@ -4,15 +4,27 @@ import { generateKeyPairSync } from "node:crypto";
 import type { ServerConfig } from "../../src/models/config";
 
 // Minimal fake for ssh2's `Client`: a bare event emitter with the handful of
-// methods Ssh2Connector.connect() calls (`connect`, `end`). Real ssh2 would
-// require a live TCP handshake, so we swap the module for this test file.
+// methods Ssh2Connector.connect() calls (`connect`, `setNoDelay`, `end`). Real
+// ssh2 would require a live TCP handshake, so we swap the module for this test
+// file. `connect` binds `_sock` and `setNoDelay` records which socket it
+// reached, the way ssh2 does: a call made before connect() finds no socket and
+// is dropped (issue #353).
 const { mockClients, mockBehavior } = vi.hoisted(() => ({ mockClients: [] as any[], mockBehavior: { connectError: undefined as Error | undefined } }));
 
 vi.mock("ssh2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ssh2")>();
   class MockClient {
     private handlers: Record<string, Array<(...args: any[]) => void>> = {};
-    public connect = vi.fn(() => { if (mockBehavior.connectError) throw mockBehavior.connectError; });
+    public _sock: unknown;
+    public noDelayCalls: Array<{ noDelay: boolean; sock: unknown }> = [];
+    public connect = vi.fn((config?: { sock?: unknown }) => {
+      if (mockBehavior.connectError) throw mockBehavior.connectError;
+      this._sock = config?.sock ?? { createdBy: "ssh2" };
+    });
+    public setNoDelay = vi.fn((noDelay: boolean) => {
+      this.noDelayCalls.push({ noDelay, sock: this._sock });
+      return this;
+    });
     public end = vi.fn();
     public on(event: string, cb: (...args: any[]) => void): this {
       (this.handlers[event] ??= []).push(cb);
@@ -664,6 +676,56 @@ describe("Ssh2Connector.connect banner handling", () => {
 
     expect(onAuthMessage).toHaveBeenCalledWith("Authorized use only");
     expect(connection).toBeDefined();
+  });
+});
+
+describe("Ssh2Connector — TCP_NODELAY on the login's socket (issue #353)", () => {
+  beforeEach(() => {
+    mockClients.length = 0;
+    mockBehavior.connectError = undefined;
+  });
+
+  it("disables Nagle on the socket ssh2 dials itself, once connect() has bound it", async () => {
+    const connector = new Ssh2Connector();
+    const connecting = connector.connect(makeServer(), { password: "pw" });
+    await flushMicrotasks();
+    const client = mockClients.at(-1);
+
+    // The socket at call time must be the one connect() bound: a call made
+    // before connect() reaches no socket and ssh2 silently drops it.
+    expect(client.noDelayCalls).toEqual([{ noDelay: true, sock: { createdBy: "ssh2" } }]);
+    expect(client.setNoDelay.mock.invocationCallOrder[0]).toBeGreaterThan(client.connect.mock.invocationCallOrder[0]);
+
+    client.emit("ready");
+    await expect(connecting).resolves.toBeDefined();
+  });
+
+  it("disables Nagle on a proxy's pre-made socket passed as `sock` (SOCKS5 / HTTP CONNECT)", async () => {
+    const proxySocket = new PassThrough();
+    const connector = new Ssh2Connector();
+    const connecting = connector.connect(makeServer(), { password: "pw", sock: proxySocket });
+    await flushMicrotasks();
+    const client = mockClients.at(-1);
+
+    expect(client.connect.mock.calls[0][0].sock).toBe(proxySocket);
+    expect(client.noDelayCalls).toHaveLength(1);
+    expect(client.noDelayCalls[0].noDelay).toBe(true);
+    expect(client.noDelayCalls[0].sock).toBe(proxySocket);
+
+    client.emit("ready");
+    await expect(connecting).resolves.toBeDefined();
+  });
+
+  it("rejects with connect()'s own error, and calls no setNoDelay, when connect() throws", async () => {
+    const failure = new Error("Invalid username");
+    mockBehavior.connectError = failure;
+    try {
+      const connector = new Ssh2Connector();
+      await expect(connector.connect(makeServer(), { password: "pw" })).rejects.toBe(failure);
+      expect(mockClients.at(-1).noDelayCalls).toEqual([]);
+    } finally {
+      mockBehavior.connectError = undefined;
+    }
   });
 });
 
