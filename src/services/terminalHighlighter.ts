@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { createAnsiRegex } from "../utils/ansi";
 import { validateRegexSafety } from "../utils/regexSafety";
+import { highlightColorSgrParams } from "../utils/highlightColor";
 import { validateAndSanitizeHighlightRules, type HighlightRule } from "../utils/highlightRuleValidation";
 import { upgradeHighlightRules } from "../utils/highlightRuleUpgrade";
 
@@ -104,17 +105,6 @@ const STREAM_RETAIN_MARGIN = 256;
 const STREAM_MAX_PENDING_PERIODS = 6;
 
 const VALID_FLAGS_RE = /^[gi]*$/;
-
-const COLOR_MAP: Record<string, number> = {
-  black: 30, red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36, white: 37,
-  brightblack: 90, brightred: 91, brightgreen: 92, brightyellow: 93,
-  brightblue: 94, brightmagenta: 95, brightcyan: 96, brightwhite: 97
-};
-
-// Foreground-only raw SGR codes allowed from user config
-function isForegroundCode(code: number): boolean {
-  return (code >= 30 && code <= 37) || (code >= 90 && code <= 97);
-}
 
 const enum SgrClass {
   None,
@@ -223,17 +213,12 @@ function compileRule(rule: HighlightRule): CompiledRule | undefined {
     const sgrParts: number[] = [];
     const resetParts: number[] = [];
 
-    const colorLower = rule.color.toLowerCase();
-    if (COLOR_MAP[colorLower] !== undefined) {
-      sgrParts.push(COLOR_MAP[colorLower]);
+    // Foreground only (highlightColor.ts): every form, 38;5;N and 38;2;R;G;B
+    // included, is undone by the single 39 below, so nothing leaks past the match.
+    const colorParams = highlightColorSgrParams(rule.color);
+    if (colorParams) {
+      sgrParts.push(...colorParams);
       resetParts.push(39);
-    } else {
-      const code = Number(rule.color);
-      // Only allow foreground-range SGR codes from raw numeric input
-      if (Number.isFinite(code) && isForegroundCode(code)) {
-        sgrParts.push(code);
-        resetParts.push(39);
-      }
     }
 
     if (rule.bold) {

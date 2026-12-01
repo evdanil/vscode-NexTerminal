@@ -5114,7 +5114,7 @@
                   "required": ["pattern", "color"],
                   "properties": {
                     "pattern": { "type": "string", "minLength": 1, "maxLength": 500 },
-                    "color": { "type": "string", "description": "Named foreground colour or SGR foreground code." },
+                    "color": { "type": "string", "pattern": "^(?:black|red|green|yellow|blue|magenta|cyan|white|brightBlack|brightRed|brightGreen|brightYellow|brightBlue|brightMagenta|brightCyan|brightWhite|3[0-7]|9[0-7]|38;5;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|38;2;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))$", "patternErrorMessage": "Use a colour name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255), or 38;2;R;G;B for a 24-bit colour (each 0–255).", "description": "Foreground colour: a name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255) or 38;2;R;G;B for 24-bit colour (each 0–255)." },
                     "flags": { "type": "string", "default": "gi", "pattern": "^(?:gi|ig|g|i)?$" },
                     "bold": { "type": "boolean", "default": false },
                     "underline": { "type": "boolean", "default": false },
@@ -5309,7 +5309,9 @@
               },
               "color": {
                 "type": "string",
-                "description": "Named colour (red, green, brightCyan, …) or raw SGR code number (e.g. \"31\")."
+                "pattern": "^(?:black|red|green|yellow|blue|magenta|cyan|white|brightBlack|brightRed|brightGreen|brightYellow|brightBlue|brightMagenta|brightCyan|brightWhite|3[0-7]|9[0-7]|38;5;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|38;2;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))$",
+                "patternErrorMessage": "Use a colour name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255), or 38;2;R;G;B for a 24-bit colour (each 0–255).",
+                "description": "Foreground colour: a name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255) or 38;2;R;G;B for 24-bit colour (each 0–255)."
               },
               "flags": {
                 "type": "string",
@@ -5343,7 +5345,7 @@
               }
             }
           },
-          "markdownDescription": "Legacy rules used by the virtual Default highlight profile while `nexus.terminal.highlighting.profiles` is `null`. A configured profile catalog supersedes these rules without deleting them. Applies to SSH, telnet, serial, Local Shell and Local Server terminal output. Each rule specifies a regex `pattern`, a `color` (named or SGR code), optional `flags`, and optional `bold`/`underline` styles. A rule can also carry an optional `label` and `description` for its own entry in the Highlighting Rules editor, and an optional `enabled` flag (omitted/`true` means enabled) to keep a rule saved without applying it. Text already coloured by the terminal program is never re-highlighted.\n\nThe IPv6 and UUID rules ship **disabled** by default: those two patterns cost more than every other rule combined, because they have to be tried at nearly every character of every line. Switch either one on with its per-rule enable checkbox in the Highlighting Rules editor — no need to retype the regex."
+          "markdownDescription": "Legacy rules used by the virtual Default highlight profile while `nexus.terminal.highlighting.profiles` is `null`. A configured profile catalog supersedes these rules without deleting them. Applies to SSH, telnet, serial, Local Shell and Local Server terminal output. Each rule specifies a regex `pattern`, a foreground `color` (a name such as `brightCyan`, a basic code `30`–`37` / `90`–`97`, `38;5;N` for a 256-colour index or `38;2;R;G;B` for 24-bit colour), optional `flags`, and optional `bold`/`underline` styles. A rule can also carry an optional `label` and `description` for its own entry in the Highlighting Rules editor, and an optional `enabled` flag (omitted/`true` means enabled) to keep a rule saved without applying it. Text already coloured by the terminal program is never re-highlighted.\n\nThe IPv6 and UUID rules ship **disabled** by default: those two patterns cost more than every other rule combined, because they have to be tried at nearly every character of every line. Switch either one on with its per-rule enable checkbox in the Highlighting Rules editor — no need to retype the regex."
         },
         "nexus.sftp.cacheTtlSeconds": {
           "type": "number",

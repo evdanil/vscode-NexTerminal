@@ -2088,6 +2088,31 @@ describe("terminal output performance defaults", () => {
       expect(description).not.toContain("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}");
     });
 
+    // Settings JSON flags a bad colour with the same grammar the validator,
+    // highlighter and editor use (#356) — one source, so a schema that drifted
+    // would squiggle values the extension accepts, or pass ones it drops.
+    it("constrains every rule colour schema with the shared highlight colour grammar", async () => {
+      const { HIGHLIGHT_COLOR_SOURCE, HIGHLIGHT_COLOR_FORMAT_HINT } = await import("../../src/utils/highlightColor");
+      const colorSchemas = [
+        props["nexus.terminal.highlighting.rules"].items.properties.color,
+        props["nexus.terminal.highlighting.profiles"].items.properties.rules.items.properties.color
+      ];
+      for (const schema of colorSchemas) {
+        expect(schema.pattern).toBe(HIGHLIGHT_COLOR_SOURCE);
+        expect(schema.patternErrorMessage).toBe(HIGHLIGHT_COLOR_FORMAT_HINT);
+        expect(schema.description).toContain("38;5;N");
+        expect(schema.description).toContain("38;2;R;G;B");
+        expect(schema.description).not.toMatch(/raw SGR code|SGR foreground code/);
+      }
+      for (const rule of defaultRules) {
+        expect(new RegExp(HIGHLIGHT_COLOR_SOURCE).test(rule.color)).toBe(true);
+      }
+      const legacyDescription: string = props["nexus.terminal.highlighting.rules"].markdownDescription;
+      expect(legacyDescription).toContain("`38;5;N`");
+      expect(legacyDescription).toContain("`38;2;R;G;B`");
+      expect(legacyDescription).not.toContain("named or SGR code");
+    });
+
     it("passes every default rule through validateAndSanitizeHighlightRulesWithError", async () => {
       const { validateAndSanitizeHighlightRulesWithError } = await import("../../src/utils/highlightRuleValidation");
       const result = validateAndSanitizeHighlightRulesWithError(defaultRules);

@@ -1,4 +1,5 @@
 import { validateRegexSafety } from "./regexSafety";
+import { HIGHLIGHT_COLOR_FORMAT_HINT, isValidHighlightColor } from "./highlightColor";
 
 export interface HighlightRule {
   pattern: string;
@@ -23,11 +24,6 @@ export interface HighlightRuleValidationError {
 
 export type HighlightRuleValidationResult = HighlightRuleValidationOk | HighlightRuleValidationError;
 
-const VALID_COLORS = new Set([
-  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
-  "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"
-]);
-
 /**
  * The flags alphabet a rule may use. Exported for highlightRuleUpgrade, whose
  * flags normalisation must accept exactly what this module tolerates and
@@ -38,10 +34,6 @@ const MAX_RULES = 100;
 const MAX_PATTERN_LENGTH = 500;
 const MAX_LABEL_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 500;
-
-function isForegroundCode(code: number): boolean {
-  return (code >= 30 && code <= 37) || (code >= 90 && code <= 97);
-}
 
 function fail(index: number | undefined, message: string): HighlightRuleValidationError {
   return { ok: false, message: index === undefined ? message : `Rule #${index + 1}: ${message}` };
@@ -59,10 +51,9 @@ export function validateAndSanitizeHighlightRulesWithError(raw: unknown): Highli
     if (obj.pattern.length > MAX_PATTERN_LENGTH) return fail(index, `Pattern is too long (max ${MAX_PATTERN_LENGTH} characters).`);
     if (typeof obj.color !== "string") return fail(index, "Color is required.");
 
-    if (!VALID_COLORS.has(obj.color)) {
-      const code = Number(obj.color);
-      if (!Number.isFinite(code) || !isForegroundCode(code)) return fail(index, "Color must be a supported foreground color.");
-    }
+    // The grammar lives in highlightColor.ts, shared with the highlighter and
+    // the editor webview so the three can never disagree about a value.
+    if (!isValidHighlightColor(obj.color)) return fail(index, `Color is not a supported foreground colour. ${HIGHLIGHT_COLOR_FORMAT_HINT}`);
 
     const safety = validateRegexSafety(obj.pattern, MAX_PATTERN_LENGTH);
     if (!safety.ok) return fail(index, safety.message);

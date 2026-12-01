@@ -405,6 +405,44 @@ describe("TerminalHighlighter", () => {
     expect(result).toBe("\x1b[91mx\x1b[39m");
   });
 
+  it("emits a 256-colour foreground and closes it with 39", () => {
+    setConfig(true, [{ pattern: "x", color: "38;5;208", flags: "g" }]);
+    const h = new TerminalHighlighter();
+    expect(h.apply("x")).toBe("\x1b[38;5;208mx\x1b[39m");
+  });
+
+  it("emits a 24-bit foreground with bold and underline and closes only what it opened", () => {
+    setConfig(true, [{ pattern: "x", color: "38;2;255;135;0", flags: "g", bold: true, underline: true }]);
+    const h = new TerminalHighlighter();
+    expect(h.apply("x")).toBe("\x1b[38;2;255;135;0;1;4mx\x1b[39;22;24m");
+  });
+
+  it("drops a rule whose colour is not a foreground colour instead of emitting it", () => {
+    setConfig(true, [
+      { pattern: "x", color: "48;5;1", flags: "g" },
+      { pattern: "y", color: "38;5;256", flags: "g" },
+      { pattern: "z", color: "031", flags: "g" }
+    ]);
+    const h = new TerminalHighlighter();
+    expect(h.apply("x y z")).toBe("x y z");
+  });
+
+  // Each of the highlighter's own open codes is an ordinary SGR foreground set
+  // for the classifier: running its output through again (a nested Nexus
+  // session, or output replayed into another highlighted terminal) must leave
+  // the highlighted span alone and resume after the 39 — never read the 0s in
+  // 38;2;0;0;0 as resets and wrap the span a second time.
+  it.each(["38;2;0;0;0", "38;5;0", "38;2;0;135;0", "black", "31"])(
+    "re-applying output highlighted with %j changes nothing",
+    (color) => {
+      setConfig(true, [{ pattern: "\\bERR\\b", color, flags: "g" }]);
+      const h = new TerminalHighlighter();
+      const once = h.apply("ERR and ERR");
+      expect(once).not.toBe("ERR and ERR");
+      expect(h.apply(once)).toBe(once);
+    }
+  );
+
   it("silently skips invalid regex patterns", () => {
     setConfig(true, [
       { pattern: "[invalid", color: "red", flags: "g" },
