@@ -17,7 +17,8 @@ Use raw commands only when debugging `rtk` itself or when explicitly requested.
 terminals, tunnels, SFTP, TFTP/DHCP. TypeScript strict (ES2022, CommonJS),
 esbuild bundler, Vitest. Targets VS Code ^1.105 (Node 22 extension host,
 `@types/node` 22); CI and the release workflows run Node 22 — use it locally
-too (Node 20, past its end of life, still builds and tests).
+too. Packaging needs it (`vsce` requires Node >= 22); Node 20, past its end of
+life, still builds and tests.
 
 ## Commands
 
