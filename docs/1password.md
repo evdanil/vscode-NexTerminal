@@ -8,7 +8,7 @@ For other services, see [HashiCorp Vault, AWS Secrets Manager and Azure Key Vaul
 
 ## Prepare the extension host
 
-1. Install Node.js 20 or 22 and 1Password CLI on the machine running the Nexus extension host. Find their absolute executable paths with `command -v node` and `command -v op` on macOS/Linux, or `(Get-Command node.exe).Source` and `(Get-Command op.exe).Source` in PowerShell.
+1. Install Node.js 22 or 24 and 1Password CLI on the machine running the Nexus extension host. Find their absolute executable paths with `command -v node` and `command -v op` on macOS/Linux, or `(Get-Command node.exe).Source` and `(Get-Command op.exe).Source` in PowerShell.
 2. Copy [1password.cjs](../examples/external-credentials/1password.cjs) to a stable location you control, for example `/home/alex/.config/nexus/1password.cjs`. Protect it from modification by other users: Nexus approval trusts this program and its dependencies.
 3. Configure [1Password desktop app integration](https://developer.1password.com/docs/cli/app-integration/) under **1Password → Settings → Developer → Integrate with 1Password CLI**. Follow the platform-specific unlock requirements in that guide. Confirm `op vault list` works from the same machine and user account as VS Code. With multiple accounts, configure `OP_ACCOUNT` in the environment inherited by the VS Code extension host.
 
