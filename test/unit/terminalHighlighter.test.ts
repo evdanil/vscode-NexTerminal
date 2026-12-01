@@ -715,6 +715,55 @@ describe("TerminalHighlighter", () => {
     expect(h.apply("\x1b[31mfoo\x1b[0m123")).toContain("\x1b[31m123\x1b[39m");
   });
 
+  describe("extended-colour SGR from the remote program", () => {
+    // The parameters after 38/48/58 select a colour; they are not attributes
+    // of their own. Read flat, a 0 among them looks like a full reset and a
+    // 31 among them like a red foreground.
+    const rule = [{ pattern: "\\d+", color: "red", flags: "g" }];
+
+    it.each([
+      ["256-colour index 0", "\x1b[38;5;0m"],
+      ["24-bit black", "\x1b[38;2;0;0;0m"],
+      ["24-bit with a zero channel", "\x1b[38;2;255;0;10m"],
+      ["colon form", "\x1b[38:5:208m"],
+      ["colon 24-bit form", "\x1b[38:2::255:135:0m"]
+    ])("%s is a foreground set, so its digits are not recoloured", (_name, seq) => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      expect(h.apply(`${seq}123`)).toBe(`${seq}123`);
+    });
+
+    it.each([
+      ["256-colour background 31", "\x1b[48;5;31m"],
+      ["24-bit background", "\x1b[48;2;31;32;33m"],
+      ["underline colour 31", "\x1b[58;5;31m"],
+      ["colon background", "\x1b[48:5:31m"]
+    ])("%s does not set the foreground, so plain digits after it are still highlighted", (_name, seq) => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      expect(h.apply(`${seq}123`)).toBe(`${seq}\x1b[31m123\x1b[39m`);
+    });
+
+    it.each([
+      ["24-bit black background", "\x1b[48;2;0;0;0m"],
+      ["256-colour background 0", "\x1b[48;5;0m"],
+      ["colon 24-bit background with a colour-space id", "\x1b[48:2::1:2:0m"]
+    ])("%s is not a reset: text the program already coloured stays untouched", (_name, seq) => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      expect(h.apply(`\x1b[32mup${seq}123`)).toBe(`\x1b[32mup${seq}123`);
+    });
+
+    it("still honours attributes after the colour's parameters", () => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      // 39 after a background's channels is a real foreground reset.
+      expect(h.apply("\x1b[32mup\x1b[48;5;0;39m123")).toBe("\x1b[32mup\x1b[48;5;0;39m\x1b[31m123\x1b[39m");
+      // A foreground set after a background's channels still counts.
+      expect(h.apply("\x1b[48;2;1;2;3;32m123")).toBe("\x1b[48;2;1;2;3;32m123");
+    });
+  });
+
   it("CSI sequence with tilde final byte is recognized as ANSI, not plain text", () => {
     setConfig(true, [{ pattern: "\\bERROR\\b", color: "red", flags: "gi", bold: true }]);
     const h = new TerminalHighlighter();

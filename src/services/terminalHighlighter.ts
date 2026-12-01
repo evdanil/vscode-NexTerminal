@@ -140,32 +140,58 @@ function classifySgr(seq: string): SgrClass {
     return SgrClass.None;
   }
 
-  // Parse semicolon-separated numeric params in-place
+  // Walk the `;`-separated parameters in place. The extended-colour forms
+  // 38/48/58 carry their colour as FOLLOWING parameters — `;5;N` (256-colour)
+  // or `;2;R;G;B` (24-bit) — which are not attributes of their own: read flat,
+  // `ESC[38;5;0m` would see a 0 and count as a full reset, and the background
+  // `ESC[48;5;31m` would see 31 and count as a foreground set. So the selector
+  // after 38/48/58 decides how many of the next parameters to skip. The
+  // ITU T.416 colon form (`38:5:208`) keeps its sub-parameters inside one
+  // field; only the field's leading number counts.
   let num = 0;
   let hasDigit = false;
+  let inSubParams = false;
+  let selectorNext = false;
+  let skip = 0;
   let foundFg = false;
   let foundReset = false;
   let foundFgReset = false;
 
-  for (let i = 2, len = seq.length - 1; i < len; i++) {
-    const ch = seq.charCodeAt(i);
+  // i === end stands for the end of the parameter string: the final field is
+  // processed exactly like one terminated by ";".
+  for (let i = 2, end = seq.length - 1; i <= end; i++) {
+    const ch = i < end ? seq.charCodeAt(i) : 0x3b;
     if (ch >= 0x30 && ch <= 0x39) { // digit
-      num = num * 10 + (ch - 0x30);
-      hasDigit = true;
-    } else if (ch === 0x3b) { // semicolon
-      if (!hasDigit) { num = 0; }
-      if (num === 0) { foundReset = true; }
-      else if (num === 39) { foundFgReset = true; }
-      else if ((num >= 30 && num <= 37) || (num >= 90 && num <= 97) || num === 38) { foundFg = true; }
-      num = 0;
-      hasDigit = false;
+      if (!inSubParams) {
+        num = num * 10 + (ch - 0x30);
+        hasDigit = true;
+      }
+      continue;
     }
+    if (ch === 0x3a) { // colon: sub-parameters of this field follow
+      inSubParams = true;
+      continue;
+    }
+    if (ch !== 0x3b) { continue; }
+
+    const param = hasDigit ? num : 0;
+    const hadSubParams = inSubParams;
+    num = 0;
+    hasDigit = false;
+    inSubParams = false;
+
+    if (skip > 0) { skip--; continue; }
+    if (selectorNext) {
+      selectorNext = false;
+      skip = param === 5 ? 1 : param === 2 ? 3 : 0;
+      continue;
+    }
+    if (param === 0) { foundReset = true; }
+    else if (param === 39) { foundFgReset = true; }
+    else if (param === 38) { foundFg = true; selectorNext = !hadSubParams; }
+    else if (param === 48 || param === 58) { selectorNext = !hadSubParams; }
+    else if ((param >= 30 && param <= 37) || (param >= 90 && param <= 97)) { foundFg = true; }
   }
-  // Process final param
-  if (!hasDigit) { num = 0; }
-  if (num === 0) { foundReset = true; }
-  else if (num === 39) { foundFgReset = true; }
-  else if ((num >= 30 && num <= 37) || (num >= 90 && num <= 97) || num === 38) { foundFg = true; }
 
   // Priority: full reset > fg reset > fg set
   if (foundReset) { return SgrClass.Reset; }
