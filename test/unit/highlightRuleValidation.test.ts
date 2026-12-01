@@ -104,4 +104,30 @@ describe("validateAndSanitizeHighlightRulesWithError", () => {
     if (!result.ok) return;
     expect(result.rules[0].enabled).toBeUndefined();
   });
+
+  it("accepts 256-colour and 24-bit foreground colours alongside names and basic codes", () => {
+    const colors = ["brightCyan", "31", "97", "38;5;208", "38;5;0", "38;2;255;135;0"];
+    const result = validateAndSanitizeHighlightRulesWithError(colors.map((color) => ({ pattern: "OK", color })));
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.rules.map((rule) => rule.color)).toEqual(colors);
+  });
+
+  // The highlighter closes a match with 39 only, so anything that is not a
+  // plain foreground would leak past the match; and Number() coercion used to
+  // accept spellings of 31 the editor and highlighter grammar do not.
+  it.each(["48;5;1", "7", "38;5;256", "38;2;0;0", "031", " 31", "0x1F", "31.0", "RED", "1;31"])(
+    "rejects %j and names the accepted forms",
+    (color) => {
+      const result = validateAndSanitizeHighlightRulesWithError([{ pattern: "OK", color: "green" }, { pattern: "X", color }]);
+
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.message).toContain("Rule #2");
+      expect(result.message).toContain("38;5;N");
+      expect(result.message).toContain("38;2;R;G;B");
+      expect(result.message).toContain("30–37");
+    }
+  );
 });

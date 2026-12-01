@@ -405,6 +405,44 @@ describe("TerminalHighlighter", () => {
     expect(result).toBe("\x1b[91mx\x1b[39m");
   });
 
+  it("emits a 256-colour foreground and closes it with 39", () => {
+    setConfig(true, [{ pattern: "x", color: "38;5;208", flags: "g" }]);
+    const h = new TerminalHighlighter();
+    expect(h.apply("x")).toBe("\x1b[38;5;208mx\x1b[39m");
+  });
+
+  it("emits a 24-bit foreground with bold and underline and closes only what it opened", () => {
+    setConfig(true, [{ pattern: "x", color: "38;2;255;135;0", flags: "g", bold: true, underline: true }]);
+    const h = new TerminalHighlighter();
+    expect(h.apply("x")).toBe("\x1b[38;2;255;135;0;1;4mx\x1b[39;22;24m");
+  });
+
+  it("drops a rule whose colour is not a foreground colour instead of emitting it", () => {
+    setConfig(true, [
+      { pattern: "x", color: "48;5;1", flags: "g" },
+      { pattern: "y", color: "38;5;256", flags: "g" },
+      { pattern: "z", color: "031", flags: "g" }
+    ]);
+    const h = new TerminalHighlighter();
+    expect(h.apply("x y z")).toBe("x y z");
+  });
+
+  // Each of the highlighter's own open codes is an ordinary SGR foreground set
+  // for the classifier: running its output through again (a nested Nexus
+  // session, or output replayed into another highlighted terminal) must leave
+  // the highlighted span alone and resume after the 39 — never read the 0s in
+  // 38;2;0;0;0 as resets and wrap the span a second time.
+  it.each(["38;2;0;0;0", "38;5;0", "38;2;0;135;0", "black", "31"])(
+    "re-applying output highlighted with %j changes nothing",
+    (color) => {
+      setConfig(true, [{ pattern: "\\bERR\\b", color, flags: "g" }]);
+      const h = new TerminalHighlighter();
+      const once = h.apply("ERR and ERR");
+      expect(once).not.toBe("ERR and ERR");
+      expect(h.apply(once)).toBe(once);
+    }
+  );
+
   it("silently skips invalid regex patterns", () => {
     setConfig(true, [
       { pattern: "[invalid", color: "red", flags: "g" },
@@ -713,6 +751,55 @@ describe("TerminalHighlighter", () => {
     expect(h.apply("\x1b[31mfoo\x1b[0 m123")).toBe("\x1b[31mfoo\x1b[0 m123");
     // A real SGR reset still re-enables highlighting.
     expect(h.apply("\x1b[31mfoo\x1b[0m123")).toContain("\x1b[31m123\x1b[39m");
+  });
+
+  describe("extended-colour SGR from the remote program", () => {
+    // The parameters after 38/48/58 select a colour; they are not attributes
+    // of their own. Read flat, a 0 among them looks like a full reset and a
+    // 31 among them like a red foreground.
+    const rule = [{ pattern: "\\d+", color: "red", flags: "g" }];
+
+    it.each([
+      ["256-colour index 0", "\x1b[38;5;0m"],
+      ["24-bit black", "\x1b[38;2;0;0;0m"],
+      ["24-bit with a zero channel", "\x1b[38;2;255;0;10m"],
+      ["colon form", "\x1b[38:5:208m"],
+      ["colon 24-bit form", "\x1b[38:2::255:135:0m"]
+    ])("%s is a foreground set, so its digits are not recoloured", (_name, seq) => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      expect(h.apply(`${seq}123`)).toBe(`${seq}123`);
+    });
+
+    it.each([
+      ["256-colour background 31", "\x1b[48;5;31m"],
+      ["24-bit background", "\x1b[48;2;31;32;33m"],
+      ["underline colour 31", "\x1b[58;5;31m"],
+      ["colon background", "\x1b[48:5:31m"]
+    ])("%s does not set the foreground, so plain digits after it are still highlighted", (_name, seq) => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      expect(h.apply(`${seq}123`)).toBe(`${seq}\x1b[31m123\x1b[39m`);
+    });
+
+    it.each([
+      ["24-bit black background", "\x1b[48;2;0;0;0m"],
+      ["256-colour background 0", "\x1b[48;5;0m"],
+      ["colon 24-bit background with a colour-space id", "\x1b[48:2::1:2:0m"]
+    ])("%s is not a reset: text the program already coloured stays untouched", (_name, seq) => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      expect(h.apply(`\x1b[32mup${seq}123`)).toBe(`\x1b[32mup${seq}123`);
+    });
+
+    it("still honours attributes after the colour's parameters", () => {
+      setConfig(true, rule);
+      const h = new TerminalHighlighter();
+      // 39 after a background's channels is a real foreground reset.
+      expect(h.apply("\x1b[32mup\x1b[48;5;0;39m123")).toBe("\x1b[32mup\x1b[48;5;0;39m\x1b[31m123\x1b[39m");
+      // A foreground set after a background's channels still counts.
+      expect(h.apply("\x1b[48;2;1;2;3;32m123")).toBe("\x1b[48;2;1;2;3;32m123");
+    });
   });
 
   it("CSI sequence with tilde final byte is recognized as ANSI, not plain text", () => {

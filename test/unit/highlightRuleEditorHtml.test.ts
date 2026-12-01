@@ -13,10 +13,39 @@ describe("renderHighlightRuleEditorHtml", () => {
     }
   });
 
-  it("renders numeric SGR colors without coercing them to red", () => {
+  it("renders numeric colors without coercing them to red", () => {
     const html = renderHighlightRuleEditorHtml([{ pattern: "x", color: "91" }], "nonce");
     expect(html).toContain('"color":"91"');
-    expect(html).toContain("Custom SGR code");
+  });
+
+  // #356: the dropdown used to end in a fixed "Custom SGR code 91" entry —
+  // brightRed under another name, with nowhere to type a code.
+  it("offers one Custom colour entry with a labelled code field instead of the fixed SGR 91 entry", () => {
+    const html = renderHighlightRuleEditorHtml([{ pattern: "x", color: "91" }], "nonce");
+    expect(html).not.toContain("Custom SGR code");
+    expect(html).not.toContain('data-value="91"');
+    expect(html.match(/class="custom-select-option[^"]*" data-value="__custom__">Custom colour\u2026</g)).toHaveLength(1);
+    expect(html).toMatch(/<label for="edit-color-custom">[^<]+<\/label>\s*<input type="text" id="edit-color-custom"[^>]*aria-describedby="custom-color-help custom-color-error"/);
+    expect(html).toContain('<div class="editor-error" id="custom-color-error" aria-live="polite"></div>');
+    expect(html).toMatch(/<div class="form-group" id="custom-color-group" hidden>/);
+  });
+
+  // The CSP (style-src 'nonce-…') blocks style="…" attributes, so the dots
+  // must be coloured from the nonce'd stylesheet or they render blank.
+  it("colours the dropdown's dots from the stylesheet, not from blocked style attributes", () => {
+    const html = renderHighlightRuleEditorHtml([], "nonce");
+    expect(html).toContain("style-src 'nonce-nonce'");
+    expect(html).not.toMatch(/class="color-dot[^"]*" style=/);
+    expect(html).toContain('<span class="color-dot color-dot-brightRed"></span> brightRed');
+    expect(html).toContain(".color-dot-brightRed { background: #f14c4c; }");
+    expect(html).toContain(".color-dot-black { background: #000; }");
+  });
+
+  it("validates colours with the shared grammar, not a local copy", () => {
+    const html = renderHighlightRuleEditorHtml([], "nonce");
+    expect(html).toContain("function isValidHighlightColor(");
+    expect(html).not.toContain("isValidSgrColor");
+    expect(html).not.toContain("(3[0-7]|9[0-7])$/");
   });
 
   it("renders staged apply controls and rule ordering controls", () => {
@@ -216,5 +245,120 @@ describe("highlight rule editor — behavioral (rendered script against a stub D
     // B — displaced down to index 2 — is untouched.
     expect(h.rowLabel(2)).toBe("B");
     expect(h.rowEnabled(2)).toBe(true);
+  });
+
+  describe("custom colour (#356)", () => {
+    it.each([
+      ["31", "#cd3131"],
+      ["91", "#f14c4c"],
+      ["38;5;208", "rgb(255, 135, 0)"],
+      ["38;2;1;2;3", "rgb(1, 2, 3)"]
+    ])("loads a stored %j as Custom colour with the code in the field and the right trigger label", (color, css) => {
+      const h = openHighlightRuleEditor([{ pattern: "refused", color }]);
+
+      expect(h.rowSwatch(0)).toEqual({ background: css, title: color });
+
+      h.clickEdit(0);
+      expect(h.selectedColorOption()).toBe("__custom__");
+      expect(h.customColorVisible()).toBe(true);
+      expect(h.customColorValue()).toBe(color);
+      expect(h.colorTriggerText()).toBe(`Custom colour: ${color}`);
+      expect(h.customColorError()).toBe("");
+      expect(h.previewMatches()).toEqual([{ text: "refused", color: css, className: "hl-match" }]);
+
+      // Staged untouched, the stored code survives exactly.
+      h.stageRule();
+      h.clickApply();
+      expect(h.posted).toEqual([{ type: "saveRules", rules: [{ pattern: "refused", color, flags: "gi" }] }]);
+    });
+
+    it("loads a named colour as its own option with the code field hidden", () => {
+      const h = openHighlightRuleEditor([{ pattern: "refused", color: "38;5;208" }, { pattern: "WARN", color: "brightRed" }]);
+      h.clickEdit(0);
+      h.cancelRuleEdit();
+      h.clickEdit(1);
+
+      expect(h.selectedColorOption()).toBe("brightRed");
+      expect(h.customColorVisible()).toBe(false);
+      expect(h.customColorValue()).toBe("");
+      expect(h.colorTriggerText()).toBe("brightRed");
+      expect(h.previewMatches()).toEqual([{ text: "WARN", color: "#f14c4c", className: "hl-match" }]);
+    });
+
+    it("stages a typed 24-bit code, trimmed, and previews it in that colour", () => {
+      const h = openHighlightRuleEditor([]);
+      h.clickAdd();
+      h.setPattern("refused");
+      h.chooseColor("__custom__");
+      expect(h.customColorVisible()).toBe(true);
+      expect(h.colorTriggerText()).toBe("Custom colour\u2026");
+
+      h.setCustomColor("  38;2;255;135;0 ");
+      expect(h.colorTriggerText()).toBe("Custom colour: 38;2;255;135;0");
+      expect(h.customColorError()).toBe("");
+      h.flushPreview();
+      expect(h.previewMatches()).toEqual([{ text: "refused", color: "rgb(255, 135, 0)", className: "hl-match" }]);
+
+      h.stageRule();
+      expect(h.editorVisible()).toBe(false);
+      h.clickApply();
+      expect(h.posted).toEqual([{ type: "saveRules", rules: [{ pattern: "refused", color: "38;2;255;135;0", flags: "gi" }] }]);
+    });
+
+    it.each(["48;5;1", "38;5;256", "1;4;35", "031", "38:5:208"])(
+      "rejects %j inline and blocks staging the rule",
+      (code) => {
+        const h = openHighlightRuleEditor([{ pattern: "refused", color: "red" }]);
+        h.clickEdit(0);
+        h.chooseColor("__custom__");
+        h.setCustomColor(code);
+
+        expect(h.customColorError()).toContain("Unsupported colour code.");
+        expect(h.customColorError()).toContain("38;5;N");
+        expect(h.customColorError()).toContain("38;2;R;G;B");
+        expect(h.customColorInvalid()).toBe(true);
+        expect(h.colorTriggerText()).toBe("Custom colour\u2026");
+        h.flushPreview();
+        expect(h.previewMatches()).toEqual([{ text: "refused", color: undefined, className: "hl-match" }]);
+
+        h.stageRule();
+        expect(h.editorVisible()).toBe(true);
+        expect(h.isDirty()).toBe(false);
+        expect(h.rowSwatch(0).title).toBe("red");
+      }
+    );
+
+    it("asks for a code only when staging an empty Custom colour, not while it is still empty", () => {
+      const h = openHighlightRuleEditor([]);
+      h.clickAdd();
+      h.setPattern("refused");
+      h.chooseColor("__custom__");
+      expect(h.customColorError()).toBe("");
+      expect(h.customColorInvalid()).toBe(false);
+
+      h.stageRule();
+      expect(h.editorVisible()).toBe(true);
+      expect(h.customColorError()).toContain("Enter a colour code.");
+      expect(h.customColorInvalid()).toBe(true);
+      expect(h.rowCount()).toBe(0);
+    });
+
+    it("returning to a named colour hides the field, clears its error and stages the name", () => {
+      const h = openHighlightRuleEditor([]);
+      h.clickAdd();
+      h.setPattern("refused");
+      h.chooseColor("__custom__");
+      h.setCustomColor("48;5;1");
+      expect(h.customColorInvalid()).toBe(true);
+
+      h.chooseColor("green");
+      expect(h.customColorVisible()).toBe(false);
+      expect(h.customColorError()).toBe("");
+      expect(h.customColorInvalid()).toBe(false);
+
+      h.stageRule();
+      h.clickApply();
+      expect(h.posted).toEqual([{ type: "saveRules", rules: [{ pattern: "refused", color: "green", flags: "gi" }] }]);
+    });
   });
 });

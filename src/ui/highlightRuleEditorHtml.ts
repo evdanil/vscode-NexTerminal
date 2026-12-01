@@ -4,38 +4,38 @@ import { baseWebviewJs } from "./shared/webviewScripts";
 import { serializeForInlineScript } from "./shared/inlineScriptData";
 import { renderWebviewDocument } from "./shared/webviewDocument";
 import { regexSafetyWebviewJs } from "../utils/regexSafety";
+import { HIGHLIGHT_COLOR_CSS, HIGHLIGHT_COLOR_NAMES, highlightColorWebviewJs } from "../utils/highlightColor";
 import type { HighlightRule } from "../utils/highlightRuleValidation";
 import { HIGHLIGHT_CONFLICT_RECOVERY, HIGHLIGHT_SETTINGS_REPAIR } from "./highlightProfileForm";
 import { HIGHLIGHT_PROFILE_PRESETS } from "./highlightProfilePresets";
 
-const COLOR_NAMES = [
-  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
-  "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"
-];
+/**
+ * The dropdown's value for "type your own code" — never stored: Stage Rule
+ * stores the text field's value in its place. Not a valid colour, so it can
+ * never collide with a real one.
+ */
+export const CUSTOM_COLOR_OPTION_VALUE = "__custom__";
 
-const COLOR_CSS: Record<string, string> = {
-  black: "#000", red: "#cd3131", green: "#0dbc79", yellow: "#e5e510",
-  blue: "#2472c8", magenta: "#bc3fbc", cyan: "#11a8cd", white: "#e5e5e5",
-  brightBlack: "#666", brightRed: "#f14c4c", brightGreen: "#23d18b", brightYellow: "#f5f543",
-  brightBlue: "#3b8eea", brightMagenta: "#d670d6", brightCyan: "#29b8db", brightWhite: "#fff"
-};
-
-function renderColorOptions(selected: string): string {
-  const options = COLOR_NAMES.map(name => {
-    const css = COLOR_CSS[name] ?? "";
-    return `<div class="custom-select-option${name === selected ? " selected" : ""}" data-value="${escapeHtml(name)}"><span class="color-dot" style="background:${escapeHtml(css)};"></span> ${escapeHtml(name)}</div>`;
-  });
-  if (/^(3[0-7]|9[0-7])$/.test(selected)) {
-    options.push(`<div class="custom-select-option selected" data-value="${escapeHtml(selected)}">Custom SGR code ${escapeHtml(selected)}</div>`);
-  } else {
-    options.push('<div class="custom-select-option" data-value="91">Custom SGR code 91</div>');
-  }
+// The 16 names, then one "Custom colour…" entry that reveals the code field.
+// Any stored value that is not a name — legacy 30–37 / 90–97 included — loads
+// as Custom colour with the code in the field, so the trigger always names
+// what is actually stored.
+function renderColorOptions(): string {
+  const options = HIGHLIGHT_COLOR_NAMES.map(name =>
+    `<div class="custom-select-option${name === "red" ? " selected" : ""}" data-value="${escapeHtml(name)}"><span class="color-dot color-dot-${escapeHtml(name)}"></span> ${escapeHtml(name)}</div>`
+  );
+  options.push(`<div class="custom-select-option" data-value="${CUSTOM_COLOR_OPTION_VALUE}">Custom colour\u2026</div>`);
   return options.join("\n        ");
 }
 
+// The webview CSP (style-src 'nonce-…') blocks inline style ATTRIBUTES, so the
+// dots get their colour from these nonce'd rules rather than style="…".
+function renderColorDotCss(): string {
+  return HIGHLIGHT_COLOR_NAMES.map(name => `.color-dot-${name} { background: ${HIGHLIGHT_COLOR_CSS[name]}; }`).join("\n    ");
+}
+
 export function renderHighlightRuleEditorHtml(rules: HighlightRule[], nonce: string, manager?: import("./highlightProfileEditorStore").HighlightEditorState): string {
-  const colorsJson = serializeForInlineScript(COLOR_NAMES);
-  const colorCssJson = serializeForInlineScript(COLOR_CSS);
+  const customColorValueJson = serializeForInlineScript(CUSTOM_COLOR_OPTION_VALUE);
   const rulesJson = serializeForInlineScript(rules);
   const managerJson = serializeForInlineScript(manager ?? null);
   const presetsJson = serializeForInlineScript(manager ? HIGHLIGHT_PROFILE_PRESETS : []);
@@ -163,12 +163,6 @@ export function renderHighlightRuleEditorHtml(rules: HighlightRule[], nonce: str
       line-height: 1.6;
       white-space: pre-wrap;
     }
-    .hl-black { color: #000; } .hl-red { color: #cd3131; } .hl-green { color: #0dbc79; }
-    .hl-yellow { color: #e5e510; } .hl-blue { color: #2472c8; } .hl-magenta { color: #bc3fbc; }
-    .hl-cyan { color: #11a8cd; } .hl-white { color: #e5e5e5; } .hl-brightBlack { color: #666; }
-    .hl-brightRed { color: #f14c4c; } .hl-brightGreen { color: #23d18b; } .hl-brightYellow { color: #f5f543; }
-    .hl-brightBlue { color: #3b8eea; } .hl-brightMagenta { color: #d670d6; } .hl-brightCyan { color: #29b8db; }
-    .hl-brightWhite { color: #fff; }
     .hl-bold { font-weight: bold; }
     .hl-underline { text-decoration: underline; }
     .color-dot {
@@ -178,6 +172,13 @@ export function renderHighlightRuleEditorHtml(rules: HighlightRule[], nonce: str
       border-radius: 50%;
       border: 1px solid rgba(128,128,128,0.4);
       vertical-align: middle;
+    }
+    ${renderColorDotCss()}
+    #custom-color-group[hidden] {
+      display: none;
+    }
+    #edit-color-custom {
+      font-family: var(--vscode-editor-font-family, monospace);
     }
     .editor-error {
       font-size: 11px;
@@ -276,9 +277,16 @@ export function renderHighlightRuleEditorHtml(rules: HighlightRule[], nonce: str
           <span class="custom-select-text">red</span>
         </div>
         <div class="custom-select-dropdown">
-          ${renderColorOptions("red")}
+          ${renderColorOptions()}
         </div>
       </div>
+    </div>
+
+    <div class="form-group" id="custom-color-group" hidden>
+      <label for="edit-color-custom">Custom colour code</label>
+      <input type="text" id="edit-color-custom" maxlength="32" spellcheck="false" autocomplete="off" placeholder="e.g. 38;5;208" aria-describedby="custom-color-help custom-color-error" />
+      <div id="custom-color-help" class="setting-desc">Examples: 38;5;208 (256-colour), 38;2;255;135;0 (24-bit), 91 (bright red).</div>
+      <div class="editor-error" id="custom-color-error" aria-live="polite"></div>
     </div>
 
     <div class="checkbox-row">
@@ -308,10 +316,10 @@ DEBUG: packet sent 1024 bytes</div>
     script: `    ${baseWebviewJs()}
     (function() {
       var vscode = acquireVsCodeApi();
-      var VALID_COLORS = ${colorsJson};
-      var COLOR_CSS_MAP = ${colorCssJson};
+      var CUSTOM_COLOR_VALUE = ${customColorValueJson};
       var SAMPLE_TEXT = "eth0: <BROADCAST,MULTICAST,UP> state UP\\nERROR: connection refused on port 443\\nWARNING: disk usage at 90%\\nINFO: session started for user admin\\n192.168.1.100 - ESTABLISHED\\nsshd: ACCEPTED publickey for root\\n5 input errors, 0 CRC, 0 frame, 3 overruns, 0 ignored";
       ${regexSafetyWebviewJs()}
+      ${highlightColorWebviewJs()}
 
       var manager = ${managerJson};
       var presets = ${presetsJson};
@@ -582,7 +590,8 @@ DEBUG: packet sent 1024 bytes</div>
 
           var colorSwatch = document.createElement("span");
           colorSwatch.className = "rule-color-swatch";
-          colorSwatch.style.background = COLOR_CSS_MAP[r.color] || "#888";
+          // Set through the CSSOM: the CSP blocks a style="…" attribute.
+          colorSwatch.style.background = highlightColorCss(r.color) || "#888";
           colorSwatch.title = r.color;
 
           var flagsSpan = document.createElement("span");
@@ -730,11 +739,13 @@ DEBUG: packet sent 1024 bytes</div>
           showPatternError("Invalid regex: " + ex.message);
           return;
         }
-        var color = document.getElementById("edit-color").value;
-        if (VALID_COLORS.indexOf(color) === -1 && !isValidSgrColor(color)) {
-          showPatternError("Invalid color.");
+        var colorError = ruleColorError(true);
+        showCustomColorError(colorError);
+        if (colorError) {
+          customColorInput.focus();
           return;
         }
+        var color = currentRuleColor();
         var rule = { pattern: pattern, color: color, flags: flags };
         if (document.getElementById("edit-bold").checked) rule.bold = true;
         if (document.getElementById("edit-underline").checked) rule.underline = true;
@@ -803,6 +814,9 @@ DEBUG: packet sent 1024 bytes</div>
       var boldCb = document.getElementById("edit-bold");
       var underlineCb = document.getElementById("edit-underline");
       var colorInput = document.getElementById("edit-color");
+      var colorWrapper = document.getElementById("color-select-wrapper");
+      var customColorGroup = document.getElementById("custom-color-group");
+      var customColorInput = document.getElementById("edit-color-custom");
 
       function schedulePreview() {
         clearTimeout(previewTimer);
@@ -814,17 +828,72 @@ DEBUG: packet sent 1024 bytes</div>
       flagI.addEventListener("change", schedulePreview);
       boldCb.addEventListener("change", schedulePreview);
       underlineCb.addEventListener("change", schedulePreview);
-      colorInput.addEventListener("change", schedulePreview);
+      colorInput.addEventListener("change", function() {
+        syncCustomColorUi();
+        // Leaving or re-entering Custom colour must not leave an error behind
+        // for a value the user has not finished typing.
+        showCustomColorError(ruleColorError(false));
+        schedulePreview();
+      });
+      customColorInput.addEventListener("input", function() {
+        syncCustomColorUi();
+        showCustomColorError(ruleColorError(false));
+        schedulePreview();
+      });
+
+      function isCustomColorSelected() {
+        return colorInput.value === CUSTOM_COLOR_VALUE;
+      }
+
+      // The colour Stage Rule would store: the dropdown's name, or the typed
+      // code (outer whitespace trimmed) while Custom colour is selected.
+      function currentRuleColor() {
+        return isCustomColorSelected() ? customColorInput.value.trim() : colorInput.value;
+      }
+
+      // "" when the colour can be staged. An empty code is only reported once
+      // the user tries to stage (onSave), not while they are still typing.
+      function ruleColorError(onSave) {
+        var color = currentRuleColor();
+        if (isValidHighlightColor(color)) return "";
+        if (!isCustomColorSelected()) return "Choose a colour.";
+        if (!color) return onSave ? "Enter a colour code. " + HIGHLIGHT_COLOR_FORMAT_HINT : "";
+        return "Unsupported colour code. " + HIGHLIGHT_COLOR_FORMAT_HINT;
+      }
+
+      function showCustomColorError(message) {
+        document.getElementById("custom-color-error").textContent = message || "";
+        if (message) customColorInput.setAttribute("aria-invalid", "true");
+        else customColorInput.removeAttribute("aria-invalid");
+      }
+
+      // Shows the code field only for Custom colour, and keeps the trigger
+      // naming the stored code rather than the generic option text.
+      function syncCustomColorUi() {
+        var custom = isCustomColorSelected();
+        customColorGroup.hidden = !custom;
+        if (!custom) return;
+        var code = customColorInput.value.trim();
+        colorWrapper.querySelector(".custom-select-text").textContent =
+          isValidHighlightColor(code) ? "Custom colour: " + code : "Custom colour\\u2026";
+      }
+
+      // Loads a stored colour into the controls: a name selects its option,
+      // anything else (30–37 / 90–97 included) selects Custom colour with the
+      // stored code in the field, exactly as stored.
+      function selectRuleColor(color) {
+        var name = isHighlightColorName(color);
+        customColorInput.value = name ? "" : color;
+        selectCustomOption(colorWrapper, name ? color : CUSTOM_COLOR_VALUE);
+        syncCustomColorUi();
+        showCustomColorError("");
+      }
 
       function buildFlags() {
         var f = "";
         if (flagG.checked) f += "g";
         if (flagI.checked) f += "i";
         return f;
-      }
-
-      function isValidSgrColor(value) {
-        return /^(3[0-7]|9[0-7])$/.test(String(value));
       }
 
       function updatePreview() {
@@ -860,13 +929,18 @@ DEBUG: packet sent 1024 bytes</div>
           return;
         }
         showPatternError("");
-        var color = colorInput.value;
-        if (VALID_COLORS.indexOf(color) === -1 && !isValidSgrColor(color)) color = "red";
+        // The actual colour, whatever its form (name, basic code, 256-colour,
+        // 24-bit). An unfinished or invalid custom code previews uncoloured
+        // rather than pretending to be some other colour.
+        var css = highlightColorCss(currentRuleColor());
         var isBold = boldCb.checked;
         var isUnderline = underlineCb.checked;
 
+        // Built as DOM nodes with the colour set through the CSSOM: the CSP
+        // blocks style="…" attributes, and the colour is not one of a fixed
+        // set of classes any more.
         regex.lastIndex = 0;
-        var html = "";
+        box.innerHTML = "";
         var lastIdx = 0;
         var text = SAMPLE_TEXT;
         var match;
@@ -875,19 +949,22 @@ DEBUG: packet sent 1024 bytes</div>
           safeCount++;
           if (match[0].length === 0) { regex.lastIndex++; continue; }
           if (match.index > lastIdx) {
-            html += escapeHtml(text.slice(lastIdx, match.index));
+            box.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
           }
-          var cls = VALID_COLORS.indexOf(color) !== -1 ? "hl-" + escapeHtml(color) : "hl-brightRed";
+          var span = document.createElement("span");
+          var cls = "hl-match";
           if (isBold) cls += " hl-bold";
           if (isUnderline) cls += " hl-underline";
-          html += '<span class="' + cls + '">' + escapeHtml(match[0]) + '</span>';
+          span.className = cls;
+          if (css) span.style.color = css;
+          span.textContent = match[0];
+          box.appendChild(span);
           lastIdx = match.index + match[0].length;
           if (!flags.includes("g")) break;
         }
         if (lastIdx < text.length) {
-          html += escapeHtml(text.slice(lastIdx));
+          box.appendChild(document.createTextNode(text.slice(lastIdx)));
         }
-        box.innerHTML = html;
       }
 
       function showPatternError(msg) {
@@ -912,8 +989,7 @@ DEBUG: packet sent 1024 bytes</div>
           flagI.checked = f.indexOf("i") !== -1;
           boldCb.checked = !!r.bold;
           underlineCb.checked = !!r.underline;
-          var color = VALID_COLORS.indexOf(r.color) !== -1 || isValidSgrColor(r.color) ? r.color : "red";
-          selectCustomOption(document.getElementById("color-select-wrapper"), color);
+          selectRuleColor(isValidHighlightColor(r.color) ? r.color : "red");
           deleteBtn.style.display = "";
         } else {
           title.textContent = "Add New Rule";
@@ -924,7 +1000,7 @@ DEBUG: packet sent 1024 bytes</div>
           flagI.checked = true;
           boldCb.checked = false;
           underlineCb.checked = false;
-          selectCustomOption(document.getElementById("color-select-wrapper"), "red");
+          selectRuleColor("red");
           deleteBtn.style.display = "none";
         }
         showPatternError("");
