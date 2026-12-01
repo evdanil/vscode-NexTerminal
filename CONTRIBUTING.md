@@ -52,7 +52,7 @@ Large changes are welcome. Large *mixed* changes are the problem.
 
 ## Development setup
 
-You need Node.js and a recent VS Code — this extension targets `^1.105.0`, whose desktop extension host runs **Node 22**, which is what the code is type-checked against (`@types/node` 22). The release workflows build on Node 20, so either works for developing.
+You need Node.js and a recent VS Code — this extension targets `^1.105.0`, whose desktop extension host runs **Node 22**, which is what the code is type-checked against (`@types/node` 22). CI and the release workflows run Node 22; use it for developing too (Node 20, past its end of life, still builds and tests).
 
 ```bash
 npm install
