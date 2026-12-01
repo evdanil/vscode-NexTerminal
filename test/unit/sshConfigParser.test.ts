@@ -677,7 +677,7 @@ describe("resolveSshConfig — include resolution", () => {
     expect(result.entries.map((e) => e.alias)).toEqual(["shared"]);
   });
 
-  it("expands a glob over the directory listing, in sorted order (⊘ `node:fs`'s globSync typechecks against @types/node 22 and throws at runtime on the Node 20 CI builds on; relying on readdir order makes which duplicate wins depend on the filesystem)", async () => {
+  it("expands a glob over the directory listing, in sorted order (⊘ `node:fs`'s globSync reads the real disk, bypassing the injected `SshConfigIo`; relying on readdir order makes which duplicate wins depend on the filesystem)", async () => {
     const io = makeIo({
       [sshPath("config")]: "Include config.d/*.conf\n",
       [sshPath("config.d", "10-first.conf")]: "Host dup\n  HostName first.example.com\n",

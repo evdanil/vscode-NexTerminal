@@ -16,7 +16,9 @@ Use raw commands only when debugging `rtk` itself or when explicitly requested.
 **Nexus Terminal** (`vscode-nexterminal`) — VS Code extension: SSH/telnet/serial
 terminals, tunnels, SFTP, TFTP/DHCP. TypeScript strict (ES2022, CommonJS),
 esbuild bundler, Vitest. Targets VS Code ^1.105 (Node 22 extension host,
-`@types/node` 22); CI builds on Node 20 — either works locally.
+`@types/node` 22); CI and the release workflows run Node 22 — use it locally
+too. Packaging and publishing need it (`vsce` and `ovsx` require Node >= 22);
+Node 20, past its end of life, still builds and tests.
 
 ## Commands
 

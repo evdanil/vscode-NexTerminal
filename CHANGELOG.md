@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.326] — 2026-12-01
+
+### Changed
+
+- **External credential providers are documented and tested on Node.js 22 and 24.** The Vault provider and 1Password guides previously named Node.js 20 or 22. Node.js 20 reached its end of life on 30 April 2026 and is no longer tested; point the provider's Executable at a Node.js 22 or 24 binary.
+
 ## [2.8.325] — 2026-11-30
 
 ### Fixed

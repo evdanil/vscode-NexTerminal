@@ -13,7 +13,7 @@ In **Nexus → Settings → Auth Profiles → New Profile**, set:
 | Name | A descriptive name, such as `Vault — Lab Router` |
 | Authentication | `External Program` |
 | Authentication Method | `Password` or `Private Key` |
-| Executable | Absolute Node.js 20/22 executable path, such as `/usr/bin/node` |
+| Executable | Absolute Node.js 22/24 executable path, such as `/usr/bin/node` |
 | Arguments | One of the five-line examples below |
 
 Every backend stores a username and the chosen credential as string fields:

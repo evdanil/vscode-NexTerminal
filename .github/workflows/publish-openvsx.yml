@@ -57,7 +57,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -122,7 +122,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -176,9 +176,11 @@ jobs:
           path: native/network-server-daemon-artifacts
           merge-multiple: true
 
+      # Not lower: @vscode/vsce 4, which packages the VSIX, and ovsx 1.4,
+      # which publishes it, both require Node >= 22.
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Set version from tag
