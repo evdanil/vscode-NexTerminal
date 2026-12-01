@@ -10,7 +10,7 @@ Configurable regex-based pattern highlighting for every Nexus session terminal �
 
 The IPv6 and UUID rules ship **disabled** — those two patterns cost more than all the others combined — but stay in the list, ready to switch on with a per-row checkbox in the Rule Editor. Every rule can also carry its own label and description so the list stays readable without decoding regexes.
 
-Open **Nexus: Edit Highlighting Rules** to manage named highlight profiles. Create, rename, duplicate or delete a profile and choose the global default. Each profile has its own ordered rules, with live preview, staged Apply/Cancel, custom SGR foreground codes, regex safety checks, and reset to the built-in rules. Existing highlighting rules remain available as the default profile.
+Open **Nexus: Edit Highlighting Rules** to manage named highlight profiles. Create, rename, duplicate or delete a profile and choose the global default. Each profile has its own ordered rules, with live preview, staged Apply/Cancel, custom colours, regex safety checks, and reset to the built-in rules. Existing highlighting rules remain available as the default profile.
 
 Use **Create empty**, **Create from defaults**, or **Duplicate** first, then type over the automatically selected name. The name field always edits the selected profile. **Rename** focuses and selects that name; Enter or clicking away accepts the edit, and Escape restores the last accepted name. **Apply** includes a name you are still typing and saves all profile changes. Blank or duplicate names show an error beside the field.
 
@@ -33,6 +33,18 @@ The manager saves global settings. If a workspace overrides the catalog or defau
 When highlighting is disabled by the current settings, the manager offers a shortcut to the VS Code setting so you can enable it in the applicable scope.
 
 If the catalog or default is invalid or the default profile is missing, inspect `nexus.terminal.highlighting.profiles` and `nexus.terminal.highlighting.defaultProfile` in the applicable User, Workspace, Folder or Remote Settings JSON and correct or remove the affected settings. The manager provides shortcuts to User and Workspace Settings JSON.
+
+### Rule colours
+
+A rule's **Color** list offers the 16 standard terminal colours and **Custom colour…**, which opens a **Custom colour code** field. Type one of:
+
+| Form | Meaning | Example |
+|---|---|---|
+| `30`–`37`, `90`–`97` | One of the 16 standard colours by its code | `91` (bright red) |
+| `38;5;N` | 256-colour palette entry, N from 0 to 255 | `38;5;208` (orange) |
+| `38;2;R;G;B` | 24-bit colour, each channel from 0 to 255 | `38;2;255;135;0` |
+
+Write whole numbers without leading zeros, separated by `;` with no spaces. Any other code — a background colour, reverse video, blink, or several codes at once — is rejected with a message beside the field, and the rule cannot be staged until it is corrected. Use the **Bold** and **Underline** checkboxes for those two styles, so `1;4;35` is magenta with both ticked. The preview and the rule list show the actual colour; how a 256-colour or 24-bit colour finally looks depends on your terminal theme and on whether the terminal renders 24-bit colour. A rule saved with a numeric code opens with **Custom colour…** selected and that code in the field. The same forms are accepted in `settings.json`, where an unsupported value is flagged.
 
 ### Network device presets
 

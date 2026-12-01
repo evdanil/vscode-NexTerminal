@@ -2,9 +2,18 @@
 
 ## [2.8.326] — 2026-12-01
 
+### Added
+
+- **Highlighting rules can use 256-colour and 24-bit colours (#356).** In **Nexus: Edit Highlighting Rules**, choose **Custom colour…** in a rule's **Color** list and type a code: `38;5;208` picks entry 208 of the 256-colour palette, `38;2;255;135;0` picks an exact RGB colour, and `30`–`37` / `90`–`97` still pick the 16 standard colours. The preview and the rule list show the actual colour. Unsupported codes, such as background colours or several codes at once, are rejected beside the field with the accepted forms, and the rule cannot be staged until it is fixed; use the **Bold** and **Underline** checkboxes for those styles. The same forms work in `settings.json`, which now flags an unsupported colour. Codes must be written exactly in these forms: a hand-edited value such as `031`, `31.0` or ` 31`, previously read as 31, is now reported as invalid.
+
 ### Changed
 
 - **External credential providers are documented and tested on Node.js 22 and 24.** The Vault provider and 1Password guides previously named Node.js 20 or 22. Node.js 20 reached its end of life on 30 April 2026 and is no longer tested; point the provider's Executable at a Node.js 22 or 24 binary.
+
+### Fixed
+
+- **Highlighting no longer recolours text a program has already coloured with a 256-colour or 24-bit colour, and no longer skips text after a background colour.** A program's own colour such as `ESC[38;5;0m` or `ESC[38;2;0;0;0m` was read as a reset, so rules recoloured that text; a background such as `ESC[48;5;31m` was read as a foreground, so text after it was left unhighlighted.
+- **The Highlighting Rules editor shows a rule's real colour when it is stored as a number.** A rule with a colour such as `"31"` in `settings.json` opened with the previous rule's colour still named in the **Color** list; it now opens with **Custom colour…** selected and the code in the field. The fixed **Custom SGR code 91** entry, which was bright red under another name, is gone, and the coloured dots in the **Color** list, which did not show, now appear.
 
 ## [2.8.325] — 2026-11-30
 
