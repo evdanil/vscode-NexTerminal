@@ -1,5 +1,6 @@
 import { StubElement } from "./formScriptHarness";
-import { renderHighlightRuleEditorHtml } from "../../src/ui/highlightRuleEditorHtml";
+import { CUSTOM_COLOR_OPTION_VALUE, renderHighlightRuleEditorHtml } from "../../src/ui/highlightRuleEditorHtml";
+import { HIGHLIGHT_COLOR_NAMES } from "../../src/utils/highlightColor";
 import type { HighlightRule } from "../../src/utils/highlightRuleValidation";
 import type { HighlightEditorState } from "../../src/ui/highlightProfileEditorStore";
 
@@ -60,11 +61,15 @@ function buildColorSelectWrapper(): { wrapper: StubElement; hidden: StubElement 
   const text = trigger.append(new StubElement("SPAN", ["custom-select-text"]));
   text.textContent = "red";
   const dropdown = wrapper.append(new StubElement("DIV", ["custom-select-dropdown"]));
-  for (const name of ["red", "yellow", "green", "magenta", "blue", "brightBlue", "cyan"]) {
+  // Mirrors renderColorOptions(): the 16 names, then the Custom colour entry.
+  for (const name of HIGHLIGHT_COLOR_NAMES) {
     const opt = dropdown.append(new StubElement("DIV", ["custom-select-option"]));
     opt.dataset.value = name;
     opt.textContent = name;
   }
+  const custom = dropdown.append(new StubElement("DIV", ["custom-select-option"]));
+  custom.dataset.value = CUSTOM_COLOR_OPTION_VALUE;
+  custom.textContent = "Custom colour\u2026";
   return { wrapper, hidden };
 }
 
@@ -139,6 +144,9 @@ function buildDom(): {
   set("edit-bold", checkbox());
   set("edit-underline", checkbox());
   set("preview-box", new StubElement("DIV"));
+  set("custom-color-group", Object.assign(new StubElement("DIV"), { hidden: true }));
+  set("edit-color-custom", textInput());
+  set("custom-color-error", new StubElement("DIV"));
   set("save-rule-btn", new StubElement("BUTTON"));
   set("cancel-edit-btn", new StubElement("BUTTON"));
   set("delete-rule-btn", new StubElement("BUTTON"));
@@ -151,7 +159,10 @@ function buildDom(): {
     getElementById: (id: string): StubElement | null => byId.get(id) ?? null,
     querySelectorAll: (): StubElement[] => [],
     addEventListener: (): void => {},
-    createElement: (tag: string): StubElement => new StubElement(tag.toUpperCase())
+    createElement: (tag: string): StubElement => new StubElement(tag.toUpperCase()),
+    // The preview is built from text nodes and spans; a text node is a
+    // StubElement whose tagName marks it and whose textContent is the text.
+    createTextNode: (text: string): StubElement => Object.assign(new StubElement("#text"), { textContent: text })
   };
 
   let messageHandler: ((event: { data: unknown }) => void) | undefined;
@@ -174,6 +185,13 @@ function buildDom(): {
       messageHandler({ data: msg });
     }
   };
+}
+
+/** One highlighted run in the live preview: its text and the colour the script set on it. */
+export interface PreviewMatch {
+  text: string;
+  color: string | undefined;
+  className: string;
 }
 
 export interface HighlightRuleEditorHarness {
@@ -233,6 +251,20 @@ export interface HighlightRuleEditorHarness {
   editorVisible: () => boolean;
   isDirty: () => boolean;
   deliver: (msg: unknown) => void;
+  /** Picks a dropdown entry the way a click does (the real initCustomSelects routes a click to selectCustomOption). */
+  chooseColor: (value: string) => void;
+  /** Types into the Custom colour code field. */
+  setCustomColor: (value: string) => void;
+  colorTriggerText: () => string;
+  selectedColorOption: () => string;
+  customColorVisible: () => boolean;
+  customColorValue: () => string;
+  customColorError: () => string;
+  customColorInvalid: () => boolean;
+  rowSwatch: (index: number) => { background: string | undefined; title: string | undefined };
+  /** Runs the debounced preview refresh now. */
+  flushPreview: () => void;
+  previewMatches: () => PreviewMatch[];
 }
 
 /** Executes the rendered highlight-rule-editor script (the panel IIFE) against the stub DOM. */
@@ -255,6 +287,8 @@ export function openHighlightRuleEditor(rules: HighlightRule[], manager?: Highli
     "selectCustomOption",
     "initCustomSelects",
     "escapeHtml",
+    "setTimeout",
+    "clearTimeout",
     source
   ) as (
     document: unknown,
@@ -262,8 +296,15 @@ export function openHighlightRuleEditor(rules: HighlightRule[], manager?: Highli
     acquireVsCodeApi: () => { postMessage: (msg: PostedRuleEditorMessage) => void },
     selectCustomOption: (wrapper: StubElement, value: string) => void,
     initCustomSelects: (onOptionClick?: (wrapper: StubElement, opt: StubElement) => void) => void,
-    escapeHtml: (str: string) => string
+    escapeHtml: (str: string) => string,
+    setTimeout: (fn: () => void, ms: number) => number,
+    clearTimeout: (id: number | null) => void
   ) => void;
+
+  // The preview is debounced with setTimeout; queue the callbacks so a test
+  // decides when it runs (flushPreview) instead of racing a real timer.
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
 
   factory(
     dom.document,
@@ -271,7 +312,9 @@ export function openHighlightRuleEditor(rules: HighlightRule[], manager?: Highli
     () => ({ postMessage: (msg: PostedRuleEditorMessage) => posted.push(msg) }),
     selectCustomOptionStub,
     () => {},
-    escapeHtmlStub
+    escapeHtmlStub,
+    (fn) => { const id = nextTimer++; timers.set(id, fn); return id; },
+    (id) => { if (id !== null) timers.delete(id); }
   );
 
   const row = (index: number): StubElement => {
@@ -361,6 +404,26 @@ export function openHighlightRuleEditor(rules: HighlightRule[], manager?: Highli
     clickCancel: () => field("cancel-rules-btn").bubble("click"),
     editorVisible: () => field("editor-section").classList.contains("visible"),
     isDirty: () => !field("apply-rules-btn").disabled,
-    deliver: (msg) => dom.deliverMessage(msg)
+    deliver: (msg) => dom.deliverMessage(msg),
+    chooseColor: (value) => selectCustomOptionStub(field("color-select-wrapper"), value),
+    setCustomColor: (value) => { field("edit-color-custom").value = value; field("edit-color-custom").dispatch("input"); },
+    colorTriggerText: () => field("color-select-wrapper").querySelector(".custom-select-text")?.textContent ?? "",
+    selectedColorOption: () => field("edit-color").value,
+    customColorVisible: () => !(field("custom-color-group") as StubElement & { hidden: boolean }).hidden,
+    customColorValue: () => field("edit-color-custom").value,
+    customColorError: () => field("custom-color-error").textContent,
+    customColorInvalid: () => field("edit-color-custom").getAttribute("aria-invalid") === "true",
+    rowSwatch: (index) => {
+      const swatch = row(index).querySelector(".rule-color-swatch");
+      return { background: swatch?.style.background, title: swatch?.title };
+    },
+    flushPreview: () => {
+      const pending = Array.from(timers.values());
+      timers.clear();
+      for (const fn of pending) fn();
+    },
+    previewMatches: () => field("preview-box").children
+      .filter((child) => child.tagName === "SPAN")
+      .map((span) => ({ text: span.textContent, color: span.style.color, className: span.className }))
   };
 }
