@@ -176,8 +176,8 @@ jobs:
           path: native/network-server-daemon-artifacts
           merge-multiple: true
 
-      # Not lower: @vscode/vsce 4, which packages the VSIX, requires
-      # Node >= 22.
+      # Not lower: @vscode/vsce 4, which packages the VSIX, and ovsx 1.4,
+      # which publishes it, both require Node >= 22.
       - uses: actions/setup-node@v4
         with:
           node-version: 22

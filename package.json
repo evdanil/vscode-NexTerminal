@@ -5857,7 +5857,7 @@
     "@vitest/coverage-v8": "^4.1.12",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.1",
-    "ovsx": "^1.0.2",
+    "ovsx": "^1.4.0",
     "patch-package": "8.0.1",
     "rimraf": "^6.1.4",
     "typescript": "^5.8.2",
@@ -5865,7 +5865,6 @@
   },
   "overrides": {
     "@vscode/vsce": {
-      "glob": "^14.0.7",
       "minimatch": "^11.0.10"
     }
   }
