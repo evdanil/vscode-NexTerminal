@@ -1937,6 +1937,77 @@ describe("SshPty", () => {
       s.pty.dispose();
     });
 
+    it("an observer reacting to the held tail cannot write into the dying channel, on close and on a stream error", async () => {
+      for (const teardown of ["close", "error"] as const) {
+        const stream = new PassThrough();
+        const first = createConnection(stream);
+        const s = setup(vi.fn(async () => first.connection));
+        const events: string[] = [];
+        s.pty.addOutputObserver({
+          onOutput: (text: string) => {
+            events.push(`output ${JSON.stringify(text)}`);
+            // What a prompt-matching script or macro does on seeing output.
+            if (text.includes("�")) s.pty.writeProgrammatic("reply\r");
+          },
+          pauseIntervalMacros: () => events.push("pause"),
+          dispose: vi.fn()
+        } as any);
+        s.pty.onDidWrite((text) => {
+          if (text.includes("[Nexus SSH Error]")) events.push("error notice");
+        });
+        s.pty.open();
+        await flushAsync();
+        const channelWrite = vi.spyOn(stream, "write");
+
+        stream.emit("data", Buffer.from("€", "utf8").subarray(0, 2));
+        if (teardown === "close") {
+          first.emitClose();
+        } else {
+          stream.emit("error", new Error("channel reset"));
+        }
+
+        expect(channelWrite, teardown).not.toHaveBeenCalled();
+        expect(events, teardown).toEqual(
+          teardown === "close" ? ['output "�"', "pause"] : ['output "�"', "pause", "error notice"]
+        );
+        s.pty.dispose();
+      }
+    });
+
+    it("a string chunk after a held Buffer head is decoded behind those bytes, not ahead of them", async () => {
+      const stream = new PassThrough();
+      const { connection } = createConnection(stream);
+      const s = setup(vi.fn(async () => connection));
+      s.pty.open();
+      await flushAsync();
+
+      stream.emit("data", Buffer.from([0xc3]));
+      stream.emit("data", "x");
+
+      // The held byte is not completed by "x", so it is invalid where it stands.
+      expect(s.observed).toEqual(["�x"]);
+      expect(s.transcriptText()).toBe("�x");
+      s.pty.dispose();
+    });
+
+    it("closing a live tab drops a held partial sequence instead of recording it as U+FFFD", async () => {
+      const stream = new PassThrough();
+      const { connection } = createConnection(stream);
+      const s = setup(vi.fn(async () => connection));
+      s.pty.open();
+      await flushAsync();
+      s.writes.length = 0;
+
+      stream.emit("data", Buffer.from("\u{1f600}", "utf8").subarray(0, 2));
+      s.pty.dispose();
+
+      expect(s.transcript.write).not.toHaveBeenCalled();
+      expect(s.logger.logOutput).not.toHaveBeenCalled();
+      expect(s.observed).toEqual([]);
+      expect(s.writes.join("")).not.toContain("�");
+      expect(s.transcript.close).toHaveBeenCalledTimes(1);
+    });
+
     it("starts a reconnected session with clean output after a partial sequence was held at disconnect", async () => {
       const stream1 = new PassThrough();
       const first = createConnection(stream1);
