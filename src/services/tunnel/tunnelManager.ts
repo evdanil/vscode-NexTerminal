@@ -12,7 +12,7 @@ import { normalizeBoundedNumber } from "../../utils/helpers";
 import { isFatalToSshConnection } from "../ssh/channelErrors";
 import type { SshConnection, SshFactory } from "../ssh/contracts";
 import { getSshNetworkRoute, networkRouteIdentity, networkRoutesOverlap, type NetworkRouteIdentity } from "../ssh/sshNetworkRoute";
-import { DEFAULT_CLOSE_ANSWER_TIMEOUT_MS, DEFAULT_CLOSE_LINGER_MS, joinStreams, type JoinedStreams } from "./joinStreams";
+import { DEFAULT_CHANNEL_QUIET_MS, DEFAULT_CLOSE_LINGER_MS, joinStreams, type JoinedStreams } from "./joinStreams";
 import { handleSocks5Handshake, sendSocks5Failure, sendSocks5Success, Socks5HandshakeAbortedError } from "./socks5";
 
 export type TunnelEvent =
@@ -262,7 +262,7 @@ export class TunnelManager {
   private trafficTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private socks5HandshakeTimeoutMs: number;
   private readonly closeLingerMs: number;
-  private readonly closeAnswerTimeoutMs: number;
+  private readonly channelQuietMs: number;
 
   public constructor(
     // The pool, in production: `retire` takes the transport a lease rides out
@@ -271,10 +271,10 @@ export class TunnelManager {
     private readonly isolatedFactory: SshFactory,
     socks5HandshakeTimeoutMs: number = 10_000,
     private readonly serverLookup?: (id: string) => ServerConfig | undefined,
-    options: { closeLingerMs?: number; closeAnswerTimeoutMs?: number } = {}
+    options: { closeLingerMs?: number; channelQuietMs?: number } = {}
   ) {
     this.closeLingerMs = options.closeLingerMs ?? DEFAULT_CLOSE_LINGER_MS;
-    this.closeAnswerTimeoutMs = options.closeAnswerTimeoutMs ?? DEFAULT_CLOSE_ANSWER_TIMEOUT_MS;
+    this.channelQuietMs = options.channelQuietMs ?? DEFAULT_CHANNEL_QUIET_MS;
     this.socks5HandshakeTimeoutMs = normalizeSocks5HandshakeTimeoutMs(socks5HandshakeTimeoutMs);
   }
 
@@ -1150,7 +1150,7 @@ export class TunnelManager {
   ): void {
     const pair = joinStreams(socket, channel, {
       lingerMs: this.closeLingerMs,
-      closeAnswerTimeoutMs: this.closeAnswerTimeoutMs,
+      channelQuietMs: this.channelQuietMs,
       onSocketData: (bytes) => {
         runtime.active.bytesOut += bytes;
         this.scheduleTrafficEmit(activeTunnelId, runtime);

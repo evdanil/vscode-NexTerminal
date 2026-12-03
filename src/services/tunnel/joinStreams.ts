@@ -1,34 +1,39 @@
 import type { Duplex } from "node:stream";
 
 /**
- * How long one side of a pair may go without writing anything out once the
- * other side has closed cleanly. Past it the side is given up on. Progress
- * restarts the clock, so a slow destination that keeps taking data is never
- * cut off by it.
+ * How long a socket whose channel closed cleanly may go without handing
+ * anything more to the network for its client. Past it the socket is given
+ * up on. Progress restarts the clock, and a socket shows it per chunk (at
+ * most an SSH packet), so only a client taking almost nothing is cut off.
  */
 export const DEFAULT_CLOSE_LINGER_MS = 30_000;
 
 /**
- * How long a channel we closed waits for the server's CLOSE. The server sends
- * it once it has written the channel's data on to the destination, which
- * takes as long as the destination needs to take up to a window (2 MiB with
- * OpenSSH) — and nothing on the wire shows that progress. Too short a bound
- * turns a slow destination into data loss; one too long only holds an idle
- * channel (in isolated mode, its connection) until the bound or Stop, as RFC
- * 4254 requires the server to answer.
+ * How long the channel side may go without progress from the server: no
+ * window granted while the channel writes out what a cleanly closed socket
+ * sent, or no CLOSE in answer to ours. Both show only coarsely. The server
+ * grants window in steps (1 MiB at a time with some servers), each only once
+ * the destination has taken that much, and it sends its CLOSE once it has
+ * written the channel's data on to the destination — up to a whole window
+ * (2 MiB with OpenSSH) with nothing on the wire in between. Too short a bound
+ * turns a slow destination into data loss behind a clean end; one too long
+ * only holds an idle channel (in isolated mode, its connection) until the
+ * bound or Stop.
  */
-export const DEFAULT_CLOSE_ANSWER_TIMEOUT_MS = 120_000;
+export const DEFAULT_CHANNEL_QUIET_MS = 120_000;
 
 export interface JoinOptions {
+  /** The socket side's bound; see `DEFAULT_CLOSE_LINGER_MS`. */
   lingerMs?: number;
-  closeAnswerTimeoutMs?: number;
+  /** The channel side's bound; see `DEFAULT_CHANNEL_QUIET_MS`. */
+  channelQuietMs?: number;
   /** Bytes read from the socket and forwarded to the channel; discarded input is not counted. */
   onSocketData?(bytes: number): void;
   /** Bytes read from the channel and forwarded to the socket; discarded input is not counted. */
   onChannelData?(bytes: number): void;
   /**
    * Called once, when the channel is finished with: closed by the server, or
-   * closed by us and answered (or not, within `closeAnswerTimeoutMs`).
+   * closed by us and answered (or not, within `channelQuietMs`).
    * Whatever carries only this channel can go then, even while the socket
    * still drains.
    */
@@ -65,20 +70,21 @@ export interface JoinedStreams {
  *   handed nothing more to the network for `lingerMs`.
  * - The socket closed cleanly: the pipe has already ended the channel, which
  *   is closed once it has written out what it holds (its EOF and CLOSE follow
- *   its data in order) — or once it has written nothing for `lingerMs`.
+ *   its data in order) — or once the server has granted no window for
+ *   `channelQuietMs`.
  *
  * A channel we close is finished with only when the server answers with its
- * own CLOSE, or after `closeAnswerTimeoutMs` without one. OpenSSH answers once
- * it has written the channel's data on to the destination, and may drop what
- * it still holds if the client disconnects first, so a connection carrying
- * only this channel must outlive that answer.
+ * own CLOSE, or after `channelQuietMs` without one. OpenSSH answers once it
+ * has written the channel's data on to the destination, and may drop what it
+ * still holds if the client disconnects first, so a connection carrying only
+ * this channel must outlive that answer.
  *
  * An end alone (a half-close) destroys nothing: until that side closes, the
  * other may keep sending.
  */
 export function joinStreams(socket: Duplex, channel: Duplex, options: JoinOptions = {}): JoinedStreams {
   const lingerMs = options.lingerMs ?? DEFAULT_CLOSE_LINGER_MS;
-  const closeAnswerTimeoutMs = options.closeAnswerTimeoutMs ?? DEFAULT_CLOSE_ANSWER_TIMEOUT_MS;
+  const channelQuietMs = options.channelQuietMs ?? DEFAULT_CHANNEL_QUIET_MS;
   let socketDone = false;
   let channelDone = false;
   let channelClosing = false;
@@ -117,8 +123,8 @@ export function joinStreams(socket: Duplex, channel: Duplex, options: JoinOption
     socket.destroy();
     finishSocket();
   };
-  /** Gives up on `stream` once it has written nothing out for `lingerMs`. */
-  const whileWriting = (stream: Duplex, isOver: () => boolean, giveUp: () => void): void => {
+  /** Gives up on `stream` once it has written nothing out for `quietMs`. */
+  const whileWriting = (stream: Duplex, quietMs: number, isOver: () => boolean, giveUp: () => void): void => {
     let pending = stream.writableLength;
     let lastProgress = Date.now();
     const timer = setInterval(() => {
@@ -131,12 +137,12 @@ export function joinStreams(socket: Duplex, channel: Duplex, options: JoinOption
         lastProgress = Date.now();
       }
       pending = stream.writableLength;
-      if (Date.now() - lastProgress >= lingerMs) {
+      if (Date.now() - lastProgress >= quietMs) {
         clearInterval(timer);
         timers.delete(timer);
         giveUp();
       }
-    }, Math.max(1, Math.min(1_000, lingerMs / 4)));
+    }, Math.max(1, Math.min(1_000, quietMs / 4)));
     timer.unref?.();
     timers.add(timer);
   };
@@ -153,7 +159,12 @@ export function joinStreams(socket: Duplex, channel: Duplex, options: JoinOption
     channel.resume();
     // ssh2's destroy() sends EOF and CLOSE; a plain stream closes at once.
     channel.destroy();
-    const timer = setTimeout(finishChannel, closeAnswerTimeoutMs);
+    const timer = setTimeout(() => {
+      // Given up on: stop reading, or a server that never answers but keeps
+      // sending would have its window refilled for the transport's life.
+      channel.pause();
+      finishChannel();
+    }, channelQuietMs);
     timer.unref?.();
     timers.add(timer);
   };
@@ -181,7 +192,7 @@ export function joinStreams(socket: Duplex, channel: Duplex, options: JoinOption
       return;
     }
     channel.once("finish", closeChannel);
-    whileWriting(channel, () => channelClosing || channelDone, closeChannel);
+    whileWriting(channel, channelQuietMs, () => channelClosing || channelDone, closeChannel);
   });
   channel.once("close", () => {
     const closedByUs = channelClosing;
@@ -202,7 +213,7 @@ export function joinStreams(socket: Duplex, channel: Duplex, options: JoinOption
     if (!socket.writableEnded) {
       socket.end();
     }
-    whileWriting(socket, () => socketDone, destroySocket);
+    whileWriting(socket, lingerMs, () => socketDone, destroySocket);
   });
   // A socket's 'close' follows its 'error' and does the teardown; listening
   // only keeps a reset from surfacing as an unhandled error. An ssh2 channel
