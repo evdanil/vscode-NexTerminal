@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.328] — 2026-12-03
+
+### Fixed
+
+- **A Local Shell's last output now arrives before its exit is reported, on Windows as a best effort (#368).** When a shell printed something just before exiting, the exit could be reported first: the tab closed before scripts and auto-trigger macros saw those last lines, and a shell that exited during startup showed its last words, often the reason it failed, below the `[Nexus Local Shell Error]` message instead of above it, and left them out of Copy All. The local PTY helper now holds the exit back, for a bounded time, until the shell's output has been forwarded. Local Server terminals run on the same helper and get the same fix. On Linux and macOS the exit is normally still reported at once. On Windows the helper cannot tell when a shell's output has ended, so it waits until no output has come for 200 ms: an exit is reported about 200 ms after the shell exits, and console output that comes later than that can still follow it. This timing has not been measured on Windows. A background process started from the shell that keeps the terminal open delays the exit by 200 ms, or by about 1 second while it keeps writing; on a normal exit, anything it writes after that is dropped with the closed tab. The wait never exceeds 5 seconds, even when VS Code is too busy to read the shell's output.
+
 ## [2.8.327] — 2026-12-03
 
 ### Fixed
