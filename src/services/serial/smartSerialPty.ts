@@ -304,12 +304,24 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
       }
       return;
     }
-    if (!this.transportSessionId) {
+    const sessionId = this.transportSessionId;
+    if (!sessionId) {
       return;
     }
-    void this.transport.writePort(this.transportSessionId, Buffer.from(data, "utf8")).catch((error: unknown) => {
+    // The rejection settles later, when Smart Follow may already have reattached.
+    const connectionEpoch = this.connectionEpoch;
+    void this.transport.writePort(sessionId, Buffer.from(data, "utf8")).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : "unknown serial write error";
-      this.logger.log(`smart serial write failed ${message}`);
+      // A failure of an earlier connection's write says nothing about the current
+      // one: it must not detach a replacement, even one that reuses the session
+      // ID, and its notice would print under the new port's output as if that
+      // port had failed. Every path off the old connection already announced
+      // the loss (or the user closed the tab), so the log is all it gets.
+      const current = this.connectionEpoch === connectionEpoch && this.isCurrentTransport(sessionId);
+      this.logger.log(`smart serial write failed ${message}${current ? "" : " (earlier connection, ignored)"}`);
+      if (!current) {
+        return;
+      }
       if (message.includes("unknown serial session")) {
         this.handleTransportDisconnect("Port no longer available");
       } else {

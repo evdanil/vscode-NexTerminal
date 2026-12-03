@@ -345,6 +345,136 @@ describe("SmartSerialPty", () => {
     pty.dispose();
   });
 
+  describe("terminal input write failures (#367)", () => {
+    const STALE_MESSAGES = ["unknown serial session physical-1", "driver write failed"];
+
+    // A keystroke's write to a port that is then lost settles after Smart Follow
+    // has reattached. The reattach may reuse the session ID (the transport
+    // contract does not forbid it), so the ID alone cannot tell old from new.
+    it.each([
+      { ids: "a new session ID", reattachId: "physical-2" },
+      { ids: "the same session ID", reattachId: "physical-1" }
+    ].flatMap((sample) => STALE_MESSAGES.map((message) => ({ ...sample, message }))))(
+      "a late $message from a write to the lost port leaves the reattachment on $ids untouched", async ({ reattachId, message }) => {
+        vi.useFakeTimers();
+        const ids = ["physical-1", reattachId];
+        const { transport, openPort, emitDisconnect } = createTransport({ listPorts: async () => [{ path: "COM5" }], openPort: async () => ids.shift()! });
+        const { callbacks, spies } = makeCallbacks();
+        const logger = noopLogger();
+        const pty = new SmartSerialPty(transport, makeProfile(), callbacks, logger);
+        try {
+          pty.open(); await flushAsync();
+          let rejectWrite!: (error: Error) => void;
+          vi.mocked(transport.writePort).mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+          pty.handleInput("show version\r");
+          emitDisconnect("physical-1", "unplugged");
+          await vi.advanceTimersByTimeAsync(2000); await flushAsync();
+          expect(openPort).toHaveBeenCalledTimes(2);
+          const reattached = pty.getInputState();
+          expect(reattached).toMatchObject({ connected: true, status: "connected", path: "COM5" });
+          const writes: string[] = [];
+          pty.onDidWrite((text) => writes.push(text));
+          const changes = vi.fn(); pty.onDidChangeInputState(changes);
+          spies.onTransportSessionChanged.mockClear(); spies.onStateChanged.mockClear();
+
+          rejectWrite(new Error(message)); await flushAsync();
+
+          expect(pty.getInputState()).toEqual(reattached);
+          expect(changes).not.toHaveBeenCalled();
+          expect(spies.onTransportSessionChanged).not.toHaveBeenCalled();
+          expect(spies.onStateChanged).not.toHaveBeenCalled();
+          expect(vi.getTimerCount()).toBe(0);
+          expect(writes).toEqual([]);
+          expect(logger.log).toHaveBeenCalledWith(`smart serial write failed ${message} (earlier connection, ignored)`);
+          pty.handleInput("x");
+          expect(transport.writePort).toHaveBeenLastCalledWith(reattachId, Buffer.from("x"));
+        } finally { pty.dispose(); }
+      });
+
+    // The same late failure can also settle before any reattach, while Smart
+    // Follow is still waiting for the port: the loss is already announced, and
+    // the failure must not announce it again or report an error against it.
+    it.each(STALE_MESSAGES)(
+      "a late %s from a write to the lost port leaves Smart Follow waiting as it was", async (message) => {
+        vi.useFakeTimers();
+        let ports: SerialPortInfo[] = [{ path: "COM5" }];
+        const { transport, openPort, emitDisconnect } = createTransport({ listPorts: async () => ports, openPort: async () => "physical-1" });
+        const { callbacks, spies } = makeCallbacks();
+        const logger = noopLogger();
+        const pty = new SmartSerialPty(transport, makeProfile(), callbacks, logger);
+        try {
+          pty.open(); await flushAsync();
+          let rejectWrite!: (error: Error) => void;
+          vi.mocked(transport.writePort).mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+          pty.handleInput("show version\r");
+          ports = [];
+          emitDisconnect("physical-1", "unplugged");
+          await flushAsync();
+          const waiting = pty.getInputState();
+          expect(waiting).toMatchObject({ connected: false, status: "waiting" });
+          const writes: string[] = [];
+          pty.onDidWrite((text) => writes.push(text));
+          const changes = vi.fn(); pty.onDidChangeInputState(changes);
+          spies.onTransportSessionChanged.mockClear(); spies.onStateChanged.mockClear();
+
+          rejectWrite(new Error(message)); await flushAsync();
+
+          expect(pty.getInputState()).toEqual(waiting);
+          expect(changes).not.toHaveBeenCalled();
+          expect(spies.onTransportSessionChanged).not.toHaveBeenCalled();
+          expect(spies.onStateChanged).not.toHaveBeenCalled();
+          expect(writes).toEqual([]);
+          expect(logger.log).toHaveBeenCalledWith(`smart serial write failed ${message} (earlier connection, ignored)`);
+          expect(openPort).toHaveBeenCalledTimes(1);
+        } finally { pty.dispose(); }
+      });
+
+    it("a missing session on the current connection still detaches it and waits for the port", async () => {
+      vi.useFakeTimers();
+      let next = 0;
+      const { transport, openPort } = createTransport({ listPorts: async () => [{ path: "COM5" }], openPort: async () => `physical-${++next}` });
+      const { callbacks, spies } = makeCallbacks();
+      const logger = noopLogger();
+      const pty = new SmartSerialPty(transport, makeProfile(), callbacks, logger);
+      try {
+        pty.open(); await flushAsync();
+        const epoch = pty.getInputState().connectionEpoch;
+        const writes: string[] = [];
+        pty.onDidWrite((text) => writes.push(text));
+        vi.mocked(transport.writePort).mockRejectedValueOnce(new Error("unknown serial session physical-1"));
+        pty.handleInput("x"); await flushAsync();
+        expect(logger.log).toHaveBeenCalledWith("smart serial write failed unknown serial session physical-1");
+        expect(logger.log).not.toHaveBeenCalledWith(expect.stringContaining("earlier connection"));
+        expect(pty.getInputState()).toMatchObject({ connected: false, status: "waiting" });
+        expect(pty.getInputState().connectionEpoch).not.toBe(epoch);
+        expect(spies.onTransportSessionChanged).toHaveBeenLastCalledWith(undefined);
+        expect(writes.join("")).toContain("Port COM5 disconnected");
+        expect(writes.join("")).not.toContain("[Nexus Serial Error]");
+        await vi.advanceTimersByTimeAsync(2000); await flushAsync();
+        expect(openPort).toHaveBeenCalledTimes(2);
+        expect(pty.getInputState()).toMatchObject({ connected: true, status: "connected" });
+      } finally { pty.dispose(); }
+    });
+
+    it("any other write error on the current connection shows its notice and keeps the port", async () => {
+      const { transport } = createTransport({ listPorts: async () => [{ path: "COM5" }], openPort: async () => "physical-1" });
+      const logger = noopLogger();
+      const pty = new SmartSerialPty(transport, makeProfile(), makeCallbacks().callbacks, logger);
+      try {
+        pty.open(); await flushAsync();
+        const connected = pty.getInputState();
+        const writes: string[] = [];
+        pty.onDidWrite((text) => writes.push(text));
+        vi.mocked(transport.writePort).mockRejectedValueOnce(new Error("driver write failed"));
+        pty.handleInput("x"); await flushAsync();
+        expect(logger.log).toHaveBeenCalledWith("smart serial write failed driver write failed");
+        expect(logger.log).not.toHaveBeenCalledWith(expect.stringContaining("earlier connection"));
+        expect(writes).toEqual(["\r\n[Nexus Serial Error] driver write failed\r\n"]);
+        expect(pty.getInputState()).toEqual(connected);
+      } finally { pty.dispose(); }
+    });
+  });
+
   it("announces connection only with a live transport and cannot revive disposed profile-resolution work", async () => {
     const { transport } = createTransport({ listPorts: async () => [{ path: "COM5" }], openPort: async () => "physical" });
     const { callbacks, spies } = makeCallbacks();

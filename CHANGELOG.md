@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.328] — 2026-12-03
+
+### Fixed
+
+- **A Smart Follow session is no longer disturbed by a late write failure from a port connection it has already lost (#367).** If a port was lost while text you typed, or a macro sent, was still being written to it, that write could fail only later. If Smart Follow had reattached by then, to the same port or a replacement, the failure disconnected the new, working connection ("Port … disconnected. Smart Follow is waiting…") and started another reattach, or printed a `[Nexus Serial Error]` notice under the new connection's output as if it had failed. If Smart Follow was still waiting for the port, the failure repeated the disconnect message or printed that notice after it. A write that fails on an earlier connection is now only logged. A write that fails on the current connection still disconnects it or shows the notice, as before.
+
 ## [2.8.327] — 2026-12-03
 
 ### Fixed
