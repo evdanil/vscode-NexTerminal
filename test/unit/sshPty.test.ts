@@ -1672,4 +1672,168 @@ describe("SshPty", () => {
     expect(sshFactory.connect).toHaveBeenCalledTimes(2);
     expect(callbacks.onConnectFailed).not.toHaveBeenCalled();
   });
+
+  /**
+   * Channel data boundaries follow remote writes and SSH packet sizes, not
+   * character boundaries. Decoding each Buffer on its own (`data.toString()`)
+   * turns both halves of a split character into U+FFFD, in the terminal and in
+   * everything else that consumes the same text.
+   */
+  describe("UTF-8 decoding across channel data events", () => {
+    function setup(sshFactoryConnect: ReturnType<typeof vi.fn>) {
+      const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn(), onDisconnected: vi.fn(), onDataReceived: vi.fn() };
+      const logger = { log: vi.fn(), logOutput: vi.fn(), close: vi.fn() };
+      const transcript = { write: vi.fn(), flush: vi.fn(), close: vi.fn() };
+      const writes: string[] = [];
+      const observed: string[] = [];
+      const pty = new SshPty(makeServer(), { connect: sshFactoryConnect } as any, callbacks, logger as any, transcript as any);
+      pty.onDidWrite((text) => writes.push(text));
+      pty.addOutputObserver({
+        onOutput: (text: string) => observed.push(text),
+        pauseIntervalMacros: vi.fn(),
+        dispose: vi.fn()
+      } as any);
+      const transcriptText = (): string => transcript.write.mock.calls.map(([text]) => text).join("");
+      const loggedText = (): string =>
+        logger.logOutput.mock.calls.map(([line]) => JSON.parse(String(line).slice("stdout ".length)) as string).join("");
+      return { pty, callbacks, logger, transcript, writes, observed, transcriptText, loggedText };
+    }
+
+    const cases: Array<[string, string]> = [
+      ["2-byte", "é"],
+      ["3-byte", "€"],
+      ["4-byte", "\u{1f600}"]
+    ];
+
+    for (const [label, char] of cases) {
+      it(`decodes a ${label} character ("${char}") split across two data events at every byte offset`, async () => {
+        const bytes = Buffer.from(`a${char}b`, "utf8");
+        // Split points strictly inside the character: after "a" plus 1..n-1 of its bytes.
+        const charLength = Buffer.byteLength(char, "utf8");
+        for (let cut = 2; cut <= charLength; cut += 1) {
+          const stream = new PassThrough();
+          const { connection } = createConnection(stream);
+          const s = setup(vi.fn(async () => connection));
+          s.pty.open();
+          await flushAsync();
+          s.writes.length = 0;
+
+          stream.emit("data", bytes.subarray(0, cut));
+          stream.emit("data", bytes.subarray(cut));
+
+          expect(s.writes.join("")).toBe(`a${char}b`);
+          expect(s.observed.join("")).toBe(`a${char}b`);
+          expect(s.transcriptText()).toBe(`a${char}b`);
+          expect(s.loggedText()).toBe(`a${char}b`);
+          for (const text of [s.writes.join(""), s.observed.join(""), s.transcriptText(), s.loggedText()]) {
+            expect(text).not.toContain("�");
+          }
+          s.pty.dispose();
+        }
+      });
+    }
+
+    it("delivers a 4-byte character fed one byte per data event exactly once, with no empty deliveries", async () => {
+      const stream = new PassThrough();
+      const { connection } = createConnection(stream);
+      const s = setup(vi.fn(async () => connection));
+      s.pty.open();
+      await flushAsync();
+
+      for (const byte of Buffer.from("\u{1f600}", "utf8")) {
+        stream.emit("data", Buffer.from([byte]));
+      }
+
+      expect(s.observed).toEqual(["\u{1f600}"]);
+      expect(s.transcript.write.mock.calls.map(([text]) => text)).toEqual(["\u{1f600}"]);
+      expect(s.callbacks.onDataReceived).toHaveBeenCalledTimes(1);
+      s.pty.dispose();
+    });
+
+    it("flushes a sequence truncated by disconnect as U+FFFD before the banner, and never into the next connection", async () => {
+      const stream1 = new PassThrough();
+      const first = createConnection(stream1);
+      const stream2 = new PassThrough();
+      const second = createConnection(stream2);
+      const s = setup(vi.fn().mockResolvedValueOnce(first.connection).mockResolvedValueOnce(second.connection));
+      s.pty.open();
+      await flushAsync();
+
+      // The first two bytes of "€" (E2 82 AC); the connection dies before the third.
+      stream1.emit("data", Buffer.from("ok €", "utf8").subarray(0, 5));
+      expect(s.observed).toEqual(["ok "]);
+
+      first.emitClose();
+      await flushAsync();
+      // Recorded where it happened: after the last good output, before the banner.
+      expect(s.observed).toEqual(["ok ", "�"]);
+      expect(s.transcriptText()).toBe("ok �");
+      const disconnectOutput = s.writes.join("");
+      expect(disconnectOutput.indexOf("�")).toBeGreaterThan(-1);
+      expect(disconnectOutput.indexOf("�")).toBeLessThan(disconnectOutput.indexOf("Connection lost."));
+
+      s.pty.handleInput("R");
+      await flushAsync();
+      s.writes.length = 0;
+      s.observed.length = 0;
+      s.transcript.write.mockClear();
+
+      // A continuation byte would complete a held "€" if the old bytes survived,
+      // and plain ASCII would come out prefixed with U+FFFD.
+      stream2.emit("data", Buffer.from([0xac]));
+      stream2.emit("data", Buffer.from("prompt$ ", "utf8"));
+
+      expect(s.observed).toEqual(["�", "prompt$ "]);
+      expect(s.observed.join("")).not.toContain("€");
+      expect(s.transcriptText()).toBe("�prompt$ ");
+      s.pty.dispose();
+    });
+
+    it("flushes a held partial sequence before the shutdown banner and the transcript flush", async () => {
+      const stream = new PassThrough();
+      const { connection } = createConnection(stream);
+      const s = setup(vi.fn(async () => connection));
+      s.pty.open();
+      await flushAsync();
+
+      stream.emit("data", Buffer.from("é", "utf8").subarray(0, 1));
+      expect(s.transcript.write).not.toHaveBeenCalled();
+
+      s.pty.markShuttingDown("Nexus extension is shutting down.");
+
+      expect(s.transcriptText()).toBe("�");
+      expect(s.transcript.write.mock.invocationCallOrder[0]).toBeLessThan(s.transcript.flush.mock.invocationCallOrder[0]);
+      const output = s.writes.join("");
+      expect(output.indexOf("�")).toBeGreaterThan(-1);
+      expect(output.indexOf("�")).toBeLessThan(output.indexOf("Nexus extension is shutting down."));
+      s.pty.dispose();
+    });
+
+    it("starts a reconnected session with clean output after a partial sequence was held at disconnect", async () => {
+      const stream1 = new PassThrough();
+      const first = createConnection(stream1);
+      const stream2 = new PassThrough();
+      const second = createConnection(stream2);
+      const s = setup(vi.fn().mockResolvedValueOnce(first.connection).mockResolvedValueOnce(second.connection));
+      s.pty.open();
+      await flushAsync();
+
+      // Head of a 4-byte emoji, then the connection drops.
+      stream1.emit("data", Buffer.from("\u{1f600}", "utf8").subarray(0, 3));
+      first.emitClose();
+      await flushAsync();
+      s.pty.handleInput("R");
+      await flushAsync();
+      s.observed.length = 0;
+      s.transcript.write.mockClear();
+      s.logger.logOutput.mockClear();
+
+      stream2.emit("data", Buffer.from("café $ ", "utf8"));
+
+      expect(s.observed).toEqual(["café $ "]);
+      expect(s.transcriptText()).toBe("café $ ");
+      expect(s.loggedText()).toBe("café $ ");
+      s.pty.dispose();
+    });
+  });
 });

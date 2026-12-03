@@ -75,8 +75,8 @@ export class TelnetPty implements vscode.Pseudoterminal, vscode.Disposable {
   private readonly negotiator: TelnetNegotiator;
   /**
    * Stateful UTF-8 decode. A multibyte character split across two TCP segments
-   * would otherwise render as two replacement characters — likelier here than on
-   * SSH, where the transport already frames its own packets.
+   * would otherwise render as replacement characters. SshPty decodes the same
+   * way: SSH packet framing does not align channel data with characters either.
    */
   private readonly decoder = new StringDecoder("utf8");
   private readonly socketFactory: TelnetSocketFactory;
