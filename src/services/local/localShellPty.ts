@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import * as vscode from "vscode";
 import type { SessionPtyHandle } from "../../models/config";
 import type { PtyOutputObserver } from "../macroAutoTrigger";
@@ -56,9 +57,8 @@ function encodeBase64(text: string): string {
   return Buffer.from(text, "utf8").toString("base64");
 }
 
-function decodeBase64(data: string | undefined): string {
-  if (!data) return "";
-  return Buffer.from(data, "base64").toString("utf8");
+function asBuffer(chunk: Buffer | string): Buffer {
+  return typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
 }
 
 function startupCommandInput(command: string): string {
@@ -99,6 +99,17 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
   private readonly spawnSidecar: LocalPtySidecarSpawner;
   private readonly highlighterStream?: TerminalHighlighterStream;
   private sidecar?: LocalPtySidecarProcess;
+  /**
+   * Incremental UTF-8 decode of the shell's PTY output. The sidecar forwards
+   * each raw PTY read (up to 8 KiB) as one base64 `data` frame, and a read ends
+   * wherever the shell's write or the buffer did, without regard to character
+   * boundaries, so decoding each frame on its own rendered both halves of a
+   * split multibyte character as U+FFFD. One decoder per sidecar process, created in
+   * open(): a LocalShellPty is opened once, so a reopened profile or a Local
+   * Server restart is a new instance with its own decoder, and bytes held for
+   * one shell can never prefix another's output.
+   */
+  private outputDecoder?: StringDecoder;
   private stdoutBuffer = "";
   private state: LocalPtyState = "idle";
   private startupWindowTimer?: ReturnType<typeof setTimeout>;
@@ -134,11 +145,24 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     this.log(`Starting ${this.options.terminalName}`);
     this.log(`Sidecar: ${this.options.sidecarPath}`);
     this.log(`Shell: ${this.options.shellPath}${this.options.shellArgs?.length ? ` ${this.options.shellArgs.join(" ")}` : ""}`);
+    this.outputDecoder = new StringDecoder("utf8");
+    // The protocol pipes get decoders of their own, separate from the PTY data
+    // one and from each other: they carry different byte streams. Splitting
+    // lines is safe on any read (0x0A never occurs inside a multibyte
+    // sequence), but decoding each read on its own is safe only if no read ends
+    // inside a character. The sidecar writes each frame whole, so that takes a
+    // frame straddling a read boundary (an error frame at the end of a burst of
+    // output larger than one pipe read) — rare, but then a non-ASCII error
+    // message (a profile path, a localized OS error on Windows) would reach the
+    // terminal and the log with U+FFFD in it. Decoding across reads makes that
+    // case correct rather than merely unlikely.
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     try {
       const sidecar = this.spawnSidecar(this.options.sidecarPath);
       this.sidecar = sidecar;
-      sidecar.stdout.on("data", (chunk) => this.handleStdout(chunk));
-      sidecar.stderr.on("data", (chunk) => this.handleStderr(chunk));
+      sidecar.stdout.on("data", (chunk: Buffer | string) => this.handleStdout(stdoutDecoder.write(asBuffer(chunk))));
+      sidecar.stderr.on("data", (chunk: Buffer | string) => this.handleStderr(stderrDecoder.write(asBuffer(chunk))));
       sidecar.on("error", (error) => this.fail(error.message));
       sidecar.on("exit", (code) => this.handleExit(code));
       this.sendFrame({
@@ -206,6 +230,7 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
   public markShuttingDown(reason: string): void {
     if (this.state === "disposed" || this.state === "closing") return;
     this.state = "closing";
+    this.flushOutputDecoder();
     this.pauseIntervalMacros();
     this.flushHighlightedOutput();
     this.writeEmitter.fire(`\r\n[Nexus Local Shell] ${reason}\r\n`);
@@ -240,8 +265,8 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     });
   }
 
-  private handleStdout(chunk: Buffer | string): void {
-    this.stdoutBuffer += chunk.toString();
+  private handleStdout(text: string): void {
+    this.stdoutBuffer += text;
     if (this.stdoutBuffer.length > MAX_FRAME_LENGTH) {
       this.fail("Local PTY sidecar sent an oversized protocol frame.");
       return;
@@ -279,11 +304,13 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
         }
         break;
       case "data": {
-        const output = decodeBase64(frame.data);
-        const filtered = this.oscFilter.filter(output);
-        this.observerHub.notifyOutput(filtered, this.highlighterStream, this.options.highlighter, (rendered) =>
-          this.writeEmitter.fire(rendered)
-        );
+        // No decoder: the tab was closed (see dispose), and nothing may render.
+        const decoder = this.outputDecoder;
+        if (!decoder || !frame.data) break;
+        // A frame that only starts a character decodes to "": nothing to show
+        // yet, so observers and the highlighter are not handed an empty chunk.
+        const output = decoder.write(Buffer.from(frame.data, "base64"));
+        if (output.length > 0) this.emitOutput(output);
         break;
       }
       case "exit":
@@ -302,8 +329,8 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     }
   }
 
-  private handleStderr(chunk: Buffer | string): void {
-    const text = chunk.toString().trim();
+  private handleStderr(chunk: string): void {
+    const text = chunk.trim();
     if (text) {
       this.log(`stderr: ${text}`);
       console.error(`[Nexus Local Shell] ${text}`);
@@ -322,6 +349,7 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     }
     this.state = "exited";
     this.clearStartupWindowTimer();
+    this.flushOutputDecoder();
     this.pauseIntervalMacros();
     this.flushHighlightedOutput();
     this.disposeObservers();
@@ -333,6 +361,7 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     this.state = "failed";
     this.clearStartupWindowTimer();
     this.log(`Sidecar exited before ready: ${message}`);
+    this.flushOutputDecoder();
     this.flushHighlightedOutput();
     this.writeEmitter.fire(`\r\n[Nexus Local Shell Error] ${message}\r\n`);
     this.writeEmitter.fire(`[Nexus Local Shell] Sidecar: ${this.options.sidecarPath}\r\n`);
@@ -348,6 +377,7 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     this.state = "failed";
     this.clearStartupWindowTimer();
     this.log(`Shell exited during startup window. Exit code: ${code ?? "unknown"}.`);
+    this.flushOutputDecoder();
     this.flushHighlightedOutput();
     this.writeEmitter.fire(`\r\n[Nexus Local Shell Error] Shell exited shortly after startup. Exit code: ${code ?? "unknown"}.\r\n`);
     this.writeEmitter.fire("[Nexus Local Shell] The terminal remains open so startup output can be reviewed.\r\n");
@@ -364,6 +394,7 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     this.state = "failed";
     this.clearStartupWindowTimer();
     this.log(`Failed: ${message}`);
+    this.flushOutputDecoder();
     this.flushHighlightedOutput();
     this.writeEmitter.fire(`\r\n[Nexus Local Shell Error] ${message}\r\n`);
     this.pauseIntervalMacros();
@@ -386,6 +417,39 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
 
   private pauseIntervalMacros(): void {
     this.observerHub.pauseIntervalMacros();
+  }
+
+  /**
+   * The single fan-out point for decoded shell output: every observer (scripts,
+   * macro auto-trigger, Copy All capture) and the highlighter/terminal see the
+   * same text, after UTF-8 decoding and the OSC context filter.
+   */
+  private emitOutput(rawText: string): void {
+    const filtered = this.oscFilter.filter(rawText);
+    this.observerHub.notifyOutput(filtered, this.highlighterStream, this.options.highlighter, (rendered) =>
+      this.writeEmitter.fire(rendered)
+    );
+  }
+
+  /**
+   * Emits what the decoder is holding when the shell's session ends (exit,
+   * sidecar failure, extension shutdown). Every caller sets `state` first, so
+   * an observer reacting to the tail cannot write into the ending shell
+   * (writeProgrammatic only sends while running), and calls this before the
+   * interval-macro pause and the highlighter flush: the tail is the shell's
+   * last output, so no observer receives output after being paused and none of
+   * it is stranded in the highlighter behind the exit banner. A held tail is a
+   * sequence the shell's output stopped in the middle of; `end()` shows it as
+   * one U+FFFD where it happened rather than losing it without a trace.
+   *
+   * `end()` also empties the decoder, which is kept rather than discarded:
+   * the sidecar's PTY reader and its exit watcher are separate threads, so the
+   * shell's last output can arrive after the exit frame, and a tab kept open
+   * after an early exit still shows it. Idempotent.
+   */
+  private flushOutputDecoder(): void {
+    const tail = this.outputDecoder?.end() ?? "";
+    if (tail.length > 0) this.emitOutput(tail);
   }
 
   private disposeObservers(): void {
@@ -419,6 +483,11 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     this.sendFrame({ type: "kill" });
     this.sidecar?.kill();
     this.sidecar = undefined;
+    // Dropped, not flushed: dispose is the user closing the tab (an exit or
+    // failure has already flushed it), so a held partial character was cut off
+    // by that close, not by the shell, and there is no tab left to show it.
+    // Clearing the field also stops any frame still in the pipe from rendering.
+    this.outputDecoder = undefined;
     this.oscFilter.reset();
     this.highlighterStream?.dispose();
     this.disposeObservers();
