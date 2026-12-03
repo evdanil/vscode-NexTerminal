@@ -241,19 +241,24 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
 
   private handleDisconnect(
     generation: number,
-    reason: "lost" | "remote-closed" = "lost"
+    reason: "lost" | "remote-closed" = "lost",
+    errorMessage?: string
   ): void {
     if (this.disposed || this.disconnected || generation !== this.connectionGeneration) {
       return;
     }
-    // `disconnected` first, so an observer reacting to the decoder tail cannot
-    // write into the dying channel (writeProgrammatic checks it). The tail is
-    // the connection's last output, so it goes out before the interval-macro
-    // pause: no output reaches observers after they have been paused.
+    // Close, end and error all arrive here. `disconnected` first, so an
+    // observer reacting to the decoder tail cannot write into the dying channel
+    // (writeProgrammatic checks it). The tail is the connection's last output,
+    // so it goes out before the interval-macro pause: no output reaches
+    // observers after they have been paused.
     this.disconnected = true;
     this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
+    if (errorMessage !== undefined) {
+      this.writeEmitter.fire(`\r\n[Nexus SSH Error] ${errorMessage}\r\n`);
+    }
     // The session can sit disconnected indefinitely (or be reconnected), so the
     // buffered transcript tail must reach disk at the moment of disconnect.
     this.transcript?.flush?.();
@@ -502,14 +507,18 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
       stream.on("close", () => this.handleDisconnect(generation));
       stream.on("error", (error: Error) => {
         this.logger.log(`error ${error.message}`);
-        // The held tail belongs ahead of the error notice, but only this
-        // connection's: a superseded stream must not end the live decoder.
-        if (generation === this.connectionGeneration) {
-          this.flushOutputDecoder();
+        if (this.disposed || this.disconnected || generation !== this.connectionGeneration) {
+          // Already torn down, or a superseded stream: there is no teardown to
+          // run, and this stream's decoder is not the live one, so ending it
+          // could corrupt the current connection mid-character. Only the notice.
+          this.highlighterStream?.flush();
+          this.writeEmitter.fire(`\r\n[Nexus SSH Error] ${error.message}\r\n`);
+          return;
         }
-        this.highlighterStream?.flush();
-        this.writeEmitter.fire(`\r\n[Nexus SSH Error] ${error.message}\r\n`);
-        this.handleDisconnect(generation);
+        // The live connection failed: the same teardown as a close, so the
+        // decoder tail is emitted with `disconnected` already set and before
+        // the pause, and the notice follows the tail.
+        this.handleDisconnect(generation, "lost", error.message);
       });
     } catch (error) {
       // A failed attempt has no session for a sweep to gate: stop watching.

@@ -158,6 +158,22 @@ describe("RemoteDirectoryWatcher", () => {
       expect(listener.mock.calls.map(([event]) => event.dirPath)).toEqual(["/srv/café/\u{1f600}"]);
     });
 
+    it("decodes a string chunk behind held bytes, so they cannot leak into the next path", async () => {
+      const { streams, listener, watcher } = setupWatcher();
+      const watchPromise = watcher.watch("/srv", 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      await watchPromise;
+
+      // A lone lead byte, then a string chunk that does not complete it.
+      streams[0].emit("data", Buffer.from("/srv/café/\n", "utf8").subarray(0, 9));
+      streams[0].emit("data", "/\n");
+      streams[0].emit("data", Buffer.from("/srv/next/\n", "utf8"));
+      await vi.advanceTimersByTimeAsync(500);
+
+      // The invalid byte stays in the line it arrived in; the next path is clean.
+      expect(listener.mock.calls.map(([event]) => event.dirPath)).toEqual(["/srv/caf�", "/srv/next"]);
+    });
+
     it("does not carry a partial character from a closed channel into the restarted one", async () => {
       const { streams, exec, listener, watcher } = setupWatcher();
       const watchPromise = watcher.watch("/srv", 1_000);
