@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLEAR_VISIBLE_SCREEN } from "../../src/services/terminal/terminalEscapes";
 
 vi.mock("vscode", () => {
@@ -467,8 +467,19 @@ describe("LocalShellPty", () => {
  * Each test names the wrong implementation it was run against and fails on.
  */
 describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => {
-  const REPLACEMENT = "�";
+  const REPLACEMENT = "\u{FFFD}";
   const EURO = Buffer.from("€", "utf8");
+  const opened: LocalShellPty[] = [];
+
+  // Each opened pty arms a 5 s startup-window timer; closing it clears that.
+  afterEach(() => {
+    for (const pty of opened.splice(0)) pty.close();
+  });
+
+  /** Parsed `input` frames the pty has written to the sidecar so far. */
+  function inputFrames(child: FakeSidecar): unknown[] {
+    return child.stdinWrites.map((line) => decodeFrame(line)).filter((frame) => frame.type === "input");
+  }
 
   function harness(options: { highlighter?: unknown; outputChannel?: { appendLine(value: string): void } } = {}) {
     const child = new FakeSidecar();
@@ -482,6 +493,7 @@ describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => 
       highlighter: options.highlighter as any,
       outputChannel: options.outputChannel
     });
+    opened.push(pty);
     const writes: string[] = [];
     pty.onDidWrite((text) => writes.push(text));
     pty.addOutputObserver(observer);
@@ -595,8 +607,10 @@ describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => 
     }
   });
 
-  // Kills: no flush on these paths, and a flush placed after the highlighter
-  // flush (the tail is stranded behind the banner) or after the macro pause.
+  // Kills: no flush on these paths; a flush placed after the highlighter flush
+  // (the tail is stranded behind the banner) or after the macro pause; and a
+  // flush placed before `state` changes, which lets an observer's reply to the
+  // tail reach a shell that is still alive (error frame, shutdown, early exit).
   it.each([
     {
       label: "an early shell exit",
@@ -629,16 +643,21 @@ describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => 
       end: (h: ReturnType<typeof harness>) => h.pty.markShuttingDown("Extension host is shutting down."),
       banner: "Extension host is shutting down."
     }
-  ])("shows a sequence cut off by $label as one U+FFFD ahead of the banner and the macro pause", ({ ready, end, banner }) => {
+  ])("shows a sequence cut off by $label as one U+FFFD ahead of the banner and the macro pause, with the shell no longer writable", ({ ready, end, banner }) => {
     const events: string[] = [];
     const h = harness({ highlighter: bufferingHighlighter(events) });
-    h.observer.onOutput.mockImplementation((text: string) => events.push(`out:${text}`));
+    h.observer.onOutput.mockImplementation((text: string) => {
+      events.push(`out:${text}`);
+      // A macro or script answering the truncated output.
+      if (text.includes(REPLACEMENT)) h.pty.writeProgrammatic("y\n");
+    });
     h.observer.pauseIntervalMacros.mockImplementation(() => events.push("pause"));
 
     h.start(ready);
     emitBytes(h.child, Buffer.concat([Buffer.from("ok ", "utf8"), EURO.subarray(0, 2)]));
     end(h);
 
+    expect(inputFrames(h.child)).toEqual([]);
     expect(h.observed()).toBe(`ok ${REPLACEMENT}`);
     // The tail leaves the highlighter with the output it followed, before the banner.
     expect(h.writes[0]).toBe(`[hl]ok ${REPLACEMENT}`);
@@ -647,29 +666,36 @@ describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => 
     expect(events.indexOf("pause")).toBeGreaterThan(events.indexOf(`out:${REPLACEMENT}`));
   });
 
-  // Kills: discarding the decoder at the flush instead of reusing it. The sidecar's
-  // PTY reader and exit watcher are separate threads, so output can follow the
-  // exit frame, and the tab kept open after an early exit already showed it.
-  it("keeps rendering output that arrives after an early-exit frame", () => {
+  // Kills: discarding the decoder at the flush instead of reusing it, which
+  // silently drops the shell's last output. What this protects is that the
+  // output is not LOST. Where it lands (after the exit notice) is not a
+  // design choice: the sidecar's PTY reader and exit watcher are separate
+  // threads racing for stdout, a pre-existing ordering limit of the helper.
+  it("does not lose shell output that arrives after the exit frame", () => {
     const h = harness();
     h.start();
-    emitBytes(h.child, EURO.subarray(0, 1));
     h.child.emitStdout({ type: "exit", code: 2 });
     emitBytes(h.child, Buffer.from("bash: zé: command not found\n", "utf8"));
 
-    expect(h.writes[h.writes.length - 1]).toBe("bash: zé: command not found\n");
+    expect(h.writes.join("")).toContain("bash: zé: command not found\n");
   });
 
-  // Kills: flushing (rather than dropping) the held bytes in dispose.
-  it("drops a held partial character when the user closes the tab", () => {
-    const h = harness();
+  // Kills: flushing (rather than dropping) the held bytes in dispose; and not
+  // clearing the decoder there, which lets a frame still in the pipe reach the
+  // disposed highlighter stream (a push re-arms its flush timers).
+  it("drops a held partial character when the user closes the tab, and renders nothing after", () => {
+    const events: string[] = [];
+    const h = harness({ highlighter: bufferingHighlighter(events) });
     h.start();
     emitBytes(h.child, Buffer.concat([Buffer.from("ok ", "utf8"), EURO.subarray(0, 2)]));
     h.pty.close();
+    const pushesAtClose = events.filter((event) => event.startsWith("push:")).length;
     emitBytes(h.child, EURO.subarray(2));
+    emitBytes(h.child, Buffer.from("late", "utf8"));
 
-    expect(h.writes).toEqual(["ok "]);
     expect(h.observed()).toBe("ok ");
+    expect(events.filter((event) => event.startsWith("push:"))).toHaveLength(pushesAtClose);
+    expect(events.join("")).not.toContain(REPLACEMENT);
     expect(h.observer.dispose).toHaveBeenCalledOnce();
   });
 
@@ -732,6 +758,28 @@ describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => 
         .map((entry) => entry.slice(entry.indexOf("stderr: ") + "stderr: ".length))
         .join("");
       expect(logged).toBe(text);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  // Kills: one decoder shared by the stdout and stderr pipes. Bytes held for a
+  // character split on one pipe must not be completed by the other pipe's read.
+  it("keeps stdout and stderr decoding apart when reads interleave mid-character", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const message = "Accès refusé";
+      const line = Buffer.from(`${JSON.stringify({ type: "error", message })}\n`, "utf8");
+      const cut = line.indexOf(Buffer.from("è", "utf8")) + 1;
+      const outputChannel = { appendLine: vi.fn() };
+      const h = harness({ outputChannel });
+      h.start(false);
+      h.child.stdout.emit("data", line.subarray(0, cut));
+      h.child.stderr.emit("data", Buffer.from("warning: slow pty", "utf8"));
+      h.child.stdout.emit("data", line.subarray(cut));
+
+      expect(h.writes.join("")).toContain(`[Nexus Local Shell Error] ${message}\r\n`);
+      expect(outputChannel.appendLine).toHaveBeenCalledWith(expect.stringMatching(/stderr: warning: slow pty$/));
     } finally {
       consoleError.mockRestore();
     }

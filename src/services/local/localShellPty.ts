@@ -102,9 +102,9 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
   /**
    * Incremental UTF-8 decode of the shell's PTY output. The sidecar forwards
    * each raw PTY read (up to 8 KiB) as one base64 `data` frame, and a read ends
-   * wherever the shell's write or the buffer did, never at a character
-   * boundary, so decoding each frame on its own rendered both halves of a split
-   * multibyte character as U+FFFD. One decoder per sidecar process, created in
+   * wherever the shell's write or the buffer did, without regard to character
+   * boundaries, so decoding each frame on its own rendered both halves of a
+   * split multibyte character as U+FFFD. One decoder per sidecar process, created in
    * open(): a LocalShellPty is opened once, so a reopened profile or a Local
    * Server restart is a new instance with its own decoder, and bytes held for
    * one shell can never prefix another's output.
@@ -147,11 +147,15 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
     this.log(`Shell: ${this.options.shellPath}${this.options.shellArgs?.length ? ` ${this.options.shellArgs.join(" ")}` : ""}`);
     this.outputDecoder = new StringDecoder("utf8");
     // The protocol pipes get decoders of their own, separate from the PTY data
-    // one: they carry different byte streams. Pipe reads split wherever the OS
-    // did, and while splitting lines there is safe (0x0A never occurs inside a
-    // multibyte sequence), decoding each read on its own is not: a non-ASCII
-    // error message (a user's profile path, a localized OS error on Windows)
-    // cut across two reads reached the terminal and the log with U+FFFD in it.
+    // one and from each other: they carry different byte streams. Splitting
+    // lines is safe on any read (0x0A never occurs inside a multibyte
+    // sequence), but decoding each read on its own is safe only if no read ends
+    // inside a character. The sidecar writes each frame whole, so that takes a
+    // frame straddling a read boundary (an error frame at the end of a burst of
+    // output larger than one pipe read) — rare, but then a non-ASCII error
+    // message (a profile path, a localized OS error on Windows) would reach the
+    // terminal and the log with U+FFFD in it. Decoding across reads makes that
+    // case correct rather than merely unlikely.
     const stdoutDecoder = new StringDecoder("utf8");
     const stderrDecoder = new StringDecoder("utf8");
     try {
