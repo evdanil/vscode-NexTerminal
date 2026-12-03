@@ -1,5 +1,6 @@
 import * as net from "node:net";
 import { randomUUID } from "node:crypto";
+import type { Duplex } from "node:stream";
 import type { ActiveTunnel, ResolvedTunnelConnectionMode, ServerConfig, TunnelProfile, TunnelType } from "../../models/config";
 import {
   resolveTunnelLocalBindAddress,
@@ -11,6 +12,7 @@ import { normalizeBoundedNumber } from "../../utils/helpers";
 import { isFatalToSshConnection } from "../ssh/channelErrors";
 import type { SshConnection, SshFactory } from "../ssh/contracts";
 import { getSshNetworkRoute, networkRouteIdentity, networkRoutesOverlap, type NetworkRouteIdentity } from "../ssh/sshNetworkRoute";
+import { DEFAULT_CHANNEL_QUIET_MS, DEFAULT_CLOSE_LINGER_MS, joinStreams, type JoinedStreams } from "./joinStreams";
 import { handleSocks5Handshake, sendSocks5Failure, sendSocks5Success, Socks5HandshakeAbortedError } from "./socks5";
 
 export type TunnelEvent =
@@ -57,6 +59,8 @@ interface ActiveTunnelRuntime {
   serverConfig: ServerConfig;
   listenerServer?: net.Server;
   sockets: Set<net.Socket>;
+  /** Every client joined to its channel, until both sides are gone; stop() tears them down. */
+  pairs: Set<JoinedStreams>;
   sshConnections: Set<SshConnection>;
   sharedConnection?: SshConnection;
   pendingSharedConnection?: Promise<SshConnection>;
@@ -167,8 +171,20 @@ interface TunnelClient {
    * false, having disposed the connection already, when the client is gone.
    */
   own(connection: SshConnection): boolean;
-  /** Forgets the client and disposes the connection it owns. Idempotent. */
+  /**
+   * Disposes the connection the client owns. Idempotent. The socket stays
+   * tracked until it has actually closed.
+   */
   release(): void;
+  /**
+   * The client is joined to its channel: from now on the channel, not the
+   * socket, says when the client's connection can go. A socket can close
+   * cleanly while its channel is still writing out the client's last bytes,
+   * and disposing an isolated connection then would cut them off; and once
+   * the channel is done, the socket still draining to the client no longer
+   * needs it.
+   */
+  joined(): void;
 }
 
 /**
@@ -183,6 +199,7 @@ interface TunnelClient {
  */
 function trackClient(runtime: ActiveTunnelRuntime, socket: net.Socket): TunnelClient {
   let released = false;
+  let joined = false;
   let owned: SshConnection | undefined;
   const gone = (): boolean => released || socket.destroyed || runtime.isStopping;
   const release = (): void => {
@@ -190,14 +207,23 @@ function trackClient(runtime: ActiveTunnelRuntime, socket: net.Socket): TunnelCl
       return;
     }
     released = true;
-    runtime.sockets.delete(socket);
     if (owned) {
       runtime.sshConnections.delete(owned);
       owned.dispose();
     }
   };
-  socket.on("error", release);
-  socket.on("close", release);
+  const left = (): void => {
+    if (!joined) {
+      release();
+    }
+  };
+  socket.on("error", left);
+  socket.on("close", left);
+  // Tracked until it is actually closed, not until it is released: a socket
+  // whose channel has gone may still be flushing its last bytes to the client,
+  // and stop() must still be able to reach it — the listener cannot close
+  // around a socket it was never told to destroy.
+  socket.once("close", () => runtime.sockets.delete(socket));
   return {
     gone,
     own(connection) {
@@ -210,7 +236,10 @@ function trackClient(runtime: ActiveTunnelRuntime, socket: net.Socket): TunnelCl
       runtime.sshConnections.add(connection);
       return true;
     },
-    release
+    release,
+    joined() {
+      joined = true;
+    }
   };
 }
 
@@ -232,6 +261,8 @@ export class TunnelManager {
   private readonly intentionallyDiscardedSharedConnections = new WeakSet<SshConnection>();
   private trafficTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private socks5HandshakeTimeoutMs: number;
+  private readonly closeLingerMs: number;
+  private readonly channelQuietMs: number;
 
   public constructor(
     // The pool, in production: `retire` takes the transport a lease rides out
@@ -239,8 +270,11 @@ export class TunnelManager {
     private readonly sharedFactory: SshFactory & { retire?(lease: SshConnection): Promise<void> | undefined },
     private readonly isolatedFactory: SshFactory,
     socks5HandshakeTimeoutMs: number = 10_000,
-    private readonly serverLookup?: (id: string) => ServerConfig | undefined
+    private readonly serverLookup?: (id: string) => ServerConfig | undefined,
+    options: { closeLingerMs?: number; channelQuietMs?: number } = {}
   ) {
+    this.closeLingerMs = options.closeLingerMs ?? DEFAULT_CLOSE_LINGER_MS;
+    this.channelQuietMs = options.channelQuietMs ?? DEFAULT_CHANNEL_QUIET_MS;
     this.socks5HandshakeTimeoutMs = normalizeSocks5HandshakeTimeoutMs(socks5HandshakeTimeoutMs);
   }
 
@@ -395,6 +429,9 @@ export class TunnelManager {
       }
     }
 
+    for (const pair of runtime.pairs) {
+      pair.destroy();
+    }
     for (const socket of runtime.sockets) {
       socket.destroy();
     }
@@ -455,6 +492,7 @@ export class TunnelManager {
       serverConfig,
       listenerServer,
       sockets: new Set(),
+      pairs: new Set(),
       sshConnections: new Set(),
       isStopping: false
     };
@@ -506,19 +544,8 @@ export class TunnelManager {
         return;
       }
 
-      socket.on("data", (chunk: Buffer) => {
-        runtime.active.bytesOut += chunk.length;
-        this.scheduleTrafficEmit(activeTunnelId, runtime);
-      });
-      remoteStream.on("data", (chunk: Buffer) => {
-        runtime.active.bytesIn += chunk.length;
-        this.scheduleTrafficEmit(activeTunnelId, runtime);
-      });
-      remoteStream.on("error", client.release);
-      remoteStream.on("close", client.release);
-
-      socket.pipe(remoteStream);
-      remoteStream.pipe(socket);
+      client.joined();
+      this.joinClient(runtime, activeTunnelId, socket, remoteStream, client.release);
     } catch (error) {
       // Only a dead transport justifies tearing down the shared connection. A
       // channel-open refusal means the remote could not reach THIS destination;
@@ -565,6 +592,7 @@ export class TunnelManager {
       profile,
       serverConfig,
       sockets: new Set(),
+      pairs: new Set(),
       sshConnections: new Set(),
       isStopping: false
     };
@@ -982,34 +1010,9 @@ export class TunnelManager {
     const localSocket = net.createConnection({ host: localTargetIP, port: localTargetPort });
     runtime.sockets.add(localSocket);
 
-    // For reverse tunnels, SSH→local = "in", local→SSH = "out"
-    remoteStream.on("data", (chunk: Buffer) => {
-      runtime.active.bytesIn += chunk.length;
-      this.scheduleTrafficEmit(activeTunnelId, runtime);
-    });
-    localSocket.on("data", (chunk: Buffer) => {
-      runtime.active.bytesOut += chunk.length;
-      this.scheduleTrafficEmit(activeTunnelId, runtime);
-    });
-
-    let cleaned = false;
-    const cleanup = (): void => {
-      if (cleaned) {
-        return;
-      }
-      cleaned = true;
-      runtime.sockets.delete(localSocket);
-      localSocket.destroy();
-      remoteStream.destroy();
-    };
-
-    localSocket.on("error", cleanup);
-    localSocket.on("close", cleanup);
-    remoteStream.on("error", cleanup);
-    remoteStream.on("close", cleanup);
-
-    localSocket.pipe(remoteStream);
-    remoteStream.pipe(localSocket);
+    localSocket.once("close", () => runtime.sockets.delete(localSocket));
+    // For reverse tunnels too, SSH→local counts as "in" and local→SSH as "out".
+    this.joinClient(runtime, activeTunnelId, localSocket, remoteStream);
   }
 
   // ---------- Dynamic SOCKS5 proxy (-D) ----------
@@ -1038,6 +1041,7 @@ export class TunnelManager {
       serverConfig,
       listenerServer,
       sockets: new Set(),
+      pairs: new Set(),
       sshConnections: new Set(),
       isStopping: false
     };
@@ -1094,19 +1098,8 @@ export class TunnelManager {
       // Tell the SOCKS5 client we're connected
       sendSocks5Success(socket);
 
-      socket.on("data", (chunk: Buffer) => {
-        runtime.active.bytesOut += chunk.length;
-        this.scheduleTrafficEmit(activeTunnelId, runtime);
-      });
-      remoteStream.on("data", (chunk: Buffer) => {
-        runtime.active.bytesIn += chunk.length;
-        this.scheduleTrafficEmit(activeTunnelId, runtime);
-      });
-      remoteStream.on("error", client.release);
-      remoteStream.on("close", client.release);
-
-      socket.pipe(remoteStream);
-      remoteStream.pipe(socket);
+      client.joined();
+      this.joinClient(runtime, activeTunnelId, socket, remoteStream, client.release);
     } catch (error) {
       if (error instanceof Socks5HandshakeAbortedError) {
         socket.destroy();
@@ -1142,6 +1135,37 @@ export class TunnelManager {
   }
 
   // ---------- Shared helpers ----------
+
+  /**
+   * Joins a tunnel socket to its channel, counting what crosses:
+   * socket→channel is "out", channel→socket "in". `onChannelDone` runs once
+   * the channel is finished with (see `joinStreams`).
+   */
+  private joinClient(
+    runtime: ActiveTunnelRuntime,
+    activeTunnelId: string,
+    socket: net.Socket,
+    channel: Duplex,
+    onChannelDone?: () => void
+  ): void {
+    const pair = joinStreams(socket, channel, {
+      lingerMs: this.closeLingerMs,
+      channelQuietMs: this.channelQuietMs,
+      onSocketData: (bytes) => {
+        runtime.active.bytesOut += bytes;
+        this.scheduleTrafficEmit(activeTunnelId, runtime);
+      },
+      onChannelData: (bytes) => {
+        runtime.active.bytesIn += bytes;
+        this.scheduleTrafficEmit(activeTunnelId, runtime);
+      },
+      onChannelDone,
+      onSettled: () => {
+        runtime.pairs.delete(pair);
+      }
+    });
+    runtime.pairs.add(pair);
+  }
 
   private async getOrCreateSharedConnection(
     runtime: ActiveTunnelRuntime,
