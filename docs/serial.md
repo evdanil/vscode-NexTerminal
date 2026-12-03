@@ -79,6 +79,10 @@ Choose **Use Direct Terminal Input**, or close the send-box tab, to restore dire
 
 Smart Follow keeps the draft while waiting for a device or stopped. Sending is disabled until connected and unlocked. If the connection changes before a send is processed, Nexus refuses that send; review the current port and send again deliberately. Each send box stays bound to its own session, even when another terminal becomes active. Device-generated echoes still appear in received output and can enter transcripts, just like any other device output.
 
+## Character encoding
+
+Device output is read as UTF-8. A character whose bytes arrive in separate reads, as they often do over serial, is shown whole in the terminal, the session transcript, scripts and macros. If the port is lost in the middle of a character, the incomplete bytes appear as one replacement character (�) just before the disconnect message; a Smart Follow reattach starts clean.
+
 ## Transcript line endings
 
 For serial log files, **Settings → Logging → Transcript Line Endings** offers **Preserve** (default) or **LF**, which converts received CRLF to LF, including when the device repeats the CR before the LF (CR CR LF). This setting applies to newly opened Standard and Smart Follow sessions; an existing Smart Follow terminal keeps its format when it reattaches. Standalone CR/LF and intentional empty lines are preserved. Live terminal output is unchanged. See [Session Transcript Logging](terminal.md#session-transcript-logging).

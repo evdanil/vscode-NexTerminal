@@ -35,6 +35,7 @@ type DisconnectListener = (sessionId: string, reason: string) => void;
 function createTransport(): {
   transport: SerialTransport;
   emitData: (sessionId: string, payload: string) => void;
+  emitBytes: (sessionId: string, data: Buffer) => void;
   emitError: (sessionId: string, message: string) => void;
   emitDisconnect: (sessionId: string, reason: string) => void;
   writePort: ReturnType<typeof vi.fn>;
@@ -72,6 +73,11 @@ function createTransport(): {
     emitData: (sessionId, payload) => {
       for (const listener of dataListeners) {
         listener(sessionId, Buffer.from(payload, "utf8"));
+      }
+    },
+    emitBytes: (sessionId, data) => {
+      for (const listener of dataListeners) {
+        listener(sessionId, data);
       }
     },
     emitError: (sessionId, message) => {
@@ -863,5 +869,258 @@ describe("SerialPty", () => {
     const firstLen = writes.length;
     pty.markShuttingDown("reason");
     expect(writes.length).toBe(firstLen);
+  });
+
+  /**
+   * A serial read returns whatever the UART and driver have buffered, often a
+   * few bytes, so character boundaries are never guaranteed. Decoding each
+   * Buffer on its own (`data.toString()`) turns both halves of a split
+   * character into U+FFFD, in the terminal and in everything else that
+   * consumes the same text.
+   */
+  describe("UTF-8 decoding across serial reads", () => {
+    const REPLACEMENT = "\ufffd";
+
+    function setup(
+      options: { makeHighlighter?: (events: string[]) => unknown; onOutput?: (text: string, pty: SerialPty) => void } = {}
+    ) {
+      const fixture = createTransport();
+      const events: string[] = [];
+      const highlighter = options.makeHighlighter?.(events);
+      const observed: string[] = [];
+      // Passed to the constructor, the way serialCommands wires the auto-trigger observer.
+      const observer = {
+        onOutput: (text: string) => {
+          observed.push(text);
+          events.push(`output ${JSON.stringify(text)}`);
+          options.onOutput?.(text, pty);
+        },
+        pauseIntervalMacros: () => events.push("pause"),
+        dispose: vi.fn()
+      };
+      const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn(), onDataReceived: vi.fn() };
+      const logger = { log: vi.fn(), logOutput: vi.fn(), close: vi.fn() };
+      const transcript = {
+        write: vi.fn((text: string) => events.push(`transcript.write ${JSON.stringify(text)}`)),
+        flush: vi.fn(() => events.push("transcript.flush")),
+        close: vi.fn()
+      };
+      const writes: string[] = [];
+      const pty: SerialPty = new SerialPty(
+        fixture.transport,
+        { path: "COM9", baudRate: 115200 },
+        callbacks,
+        logger as any,
+        transcript as any,
+        highlighter as any,
+        observer as any
+      );
+      pty.onDidWrite((text) => {
+        writes.push(text);
+        if (text.includes(REPLACEMENT)) events.push("render U+FFFD");
+        if (text.includes("Port disconnected.") || text.includes("[Nexus Serial] bye")) events.push("banner");
+      });
+      const transcriptText = (): string => transcript.write.mock.calls.map(([text]) => text).join("");
+      const loggedText = (): string =>
+        logger.logOutput.mock.calls.map(([line]) => JSON.parse(String(line).slice("serial stdout ".length)) as string).join("");
+      return { ...fixture, pty, callbacks, logger, transcript, writes, observed, events, transcriptText, loggedText };
+    }
+
+    /** Buffers like the real stream: nothing renders until flush. */
+    function bufferingHighlighter(events: string[]) {
+      let emitHighlighted: (text: string) => void = () => {};
+      let pending = "";
+      const stream = {
+        push: vi.fn((text: string) => {
+          pending += text;
+        }),
+        flush: vi.fn(() => {
+          events.push("highlighter.flush");
+          if (pending) emitHighlighted(pending);
+          pending = "";
+        }),
+        dispose: vi.fn()
+      };
+      return {
+        createStream: vi.fn((emit: (text: string) => void) => {
+          emitHighlighted = emit;
+          return stream;
+        })
+      };
+    }
+
+    const cases: Array<[string, string]> = [
+      ["2-byte", "é"],
+      ["3-byte", "€"],
+      ["4-byte", "\u{1f600}"]
+    ];
+
+    for (const [label, char] of cases) {
+      it(`decodes a ${label} character ("${char}") split across two reads at every byte offset`, async () => {
+        const bytes = Buffer.from(`a${char}b`, "utf8");
+        const charLength = Buffer.byteLength(char, "utf8");
+        // Split points strictly inside the character: after "a" plus 1..n-1 of its bytes.
+        for (let cut = 2; cut <= charLength; cut += 1) {
+          const s = setup();
+          s.pty.open();
+          await flushAsync();
+          s.writes.length = 0;
+
+          s.emitBytes("session-1", bytes.subarray(0, cut));
+          s.emitBytes("session-1", bytes.subarray(cut));
+
+          for (const text of [s.writes.join(""), s.observed.join(""), s.transcriptText(), s.loggedText()]) {
+            expect(text, `cut ${cut}`).toBe(`a${char}b`);
+          }
+          s.pty.dispose();
+        }
+      });
+
+      it(`delivers a ${label} character ("${char}") fed one byte per read exactly once, with no empty deliveries`, async () => {
+        const s = setup();
+        s.pty.open();
+        await flushAsync();
+        s.writes.length = 0;
+
+        for (const byte of Buffer.from(char, "utf8")) {
+          s.emitBytes("session-1", Buffer.from([byte]));
+        }
+
+        expect(s.observed).toEqual([char]);
+        expect(s.writes).toEqual([char]);
+        expect(s.transcript.write.mock.calls.map(([text]) => text)).toEqual([char]);
+        expect(s.loggedText()).toBe(char);
+        expect(s.callbacks.onDataReceived).toHaveBeenCalledTimes(1);
+        s.pty.dispose();
+      });
+    }
+
+    it("decodes a character split between output buffered while the port opened and the first live read", async () => {
+      const s = setup();
+      let resolveOpen: ((sessionId: string) => void) | undefined;
+      let openingSessionId = "";
+      (s.transport.openPort as ReturnType<typeof vi.fn>).mockImplementationOnce((_options: unknown, sessionId?: string) => {
+        openingSessionId = sessionId ?? "";
+        return new Promise<string>((resolve) => {
+          resolveOpen = resolve;
+        });
+      });
+      s.pty.open();
+      await flushAsync();
+
+      const bytes = Buffer.from("boot€ok", "utf8");
+      s.emitBytes(openingSessionId, bytes.subarray(0, 6));
+      resolveOpen!(openingSessionId);
+      await flushAsync();
+      s.emitBytes(openingSessionId, bytes.subarray(6));
+
+      expect(s.observed.join("")).toBe("boot€ok");
+      expect(s.transcriptText()).toBe("boot€ok");
+      s.pty.dispose();
+    });
+
+    it("on disconnect, a truncated character becomes one U+FFFD that reaches observers before the macro pause and the highlighter and transcript before both flush, ahead of the banner", async () => {
+      const s = setup({ makeHighlighter: bufferingHighlighter });
+      s.pty.open();
+      await flushAsync();
+      s.events.length = 0;
+
+      // The first two bytes of "€" (E2 82 AC); the port is lost before the third.
+      s.emitBytes("session-1", Buffer.from("€", "utf8").subarray(0, 2));
+      expect(s.events).toEqual([]);
+
+      s.emitDisconnect("session-1", "Port closed");
+
+      expect(s.events).toEqual([
+        'transcript.write "\ufffd"',
+        'output "\ufffd"',
+        "pause",
+        "highlighter.flush",
+        "render U+FFFD",
+        "transcript.flush",
+        "banner"
+      ]);
+      const out = s.writes.join("");
+      expect(out.indexOf(REPLACEMENT)).toBeLessThan(out.indexOf(RESET_INTERACTIVE_MODES));
+      expect(s.loggedText()).toBe(REPLACEMENT);
+      s.pty.dispose();
+    });
+
+    it("an observer reacting to the disconnect tail cannot write into the lost port", async () => {
+      const reacted: string[] = [];
+      const s = setup({
+        onOutput: (text, pty) => {
+          // What a prompt-matching script does on seeing output.
+          if (text.includes(REPLACEMENT)) {
+            reacted.push(text);
+            pty.writeProgrammatic("reply\r");
+          }
+        }
+      });
+      s.pty.open();
+      await flushAsync();
+
+      s.emitBytes("session-1", Buffer.from("é", "utf8").subarray(0, 1));
+      s.emitDisconnect("session-1", "Port closed");
+
+      expect(reacted).toEqual([REPLACEMENT]);
+      expect(s.writePort).not.toHaveBeenCalled();
+      s.pty.dispose();
+    });
+
+    it("on shutdown, the held tail goes out before the macro pause, the transcript flush and the shutdown banner", async () => {
+      const s = setup();
+      s.pty.open();
+      await flushAsync();
+      s.events.length = 0;
+
+      s.emitBytes("session-1", Buffer.from("\u{1f600}", "utf8").subarray(0, 3));
+      expect(s.events).toEqual([]);
+
+      s.pty.markShuttingDown("bye");
+
+      expect(s.events).toEqual([
+        'transcript.write "\ufffd"',
+        'output "\ufffd"',
+        "render U+FFFD",
+        "pause",
+        "transcript.flush",
+        "banner"
+      ]);
+      s.pty.dispose();
+    });
+
+    it("a port error notice does not end the decoder: the rest of the character still completes it", async () => {
+      const s = setup();
+      s.pty.open();
+      await flushAsync();
+      s.writes.length = 0;
+
+      const euro = Buffer.from("€", "utf8");
+      s.emitBytes("session-1", euro.subarray(0, 1));
+      s.emitError("session-1", "framing error");
+      s.emitBytes("session-1", euro.subarray(1));
+
+      expect(s.observed).toEqual(["€"]);
+      expect(s.transcriptText()).toBe("€");
+      expect(s.writes).toEqual(["\r\n[Nexus Serial Error] framing error\r\n", "€"]);
+      s.pty.dispose();
+    });
+
+    it("closing a live tab drops a held partial character instead of recording it as U+FFFD", async () => {
+      const s = setup();
+      s.pty.open();
+      await flushAsync();
+      s.writes.length = 0;
+
+      s.emitBytes("session-1", Buffer.from("\u{1f600}", "utf8").subarray(0, 2));
+      s.pty.dispose();
+
+      expect(s.transcript.write).not.toHaveBeenCalled();
+      expect(s.logger.logOutput).not.toHaveBeenCalled();
+      expect(s.observed).toEqual([]);
+      expect(s.writes.join("")).not.toContain(REPLACEMENT);
+      expect(s.transcript.close).toHaveBeenCalledTimes(1);
+    });
   });
 });

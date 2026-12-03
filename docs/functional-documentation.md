@@ -237,6 +237,8 @@ Reverse-bind reservations are separate files in `globalStorageUri`, outside the 
 9. Use `Nexus: Disconnect Serial Session` from profile/session context menu or command.
 10. `Nexus: List Serial Ports` reports detected ports and manufacturers for diagnostics.
 
+Serial output is decoded as UTF-8 incrementally in the PTY (the sidecar forwards raw bytes): one decoder per Standard session, and a fresh one at every Smart Follow attach, ahead of any output replayed from while the port was opening. A multibyte character split across two serial reads therefore arrives whole in the terminal, the transcript, the output log, scripts, auto-trigger macros and Copy All. If the port is lost, or the extension shuts down, in the middle of a character, the incomplete bytes are shown as one U+FFFD replacement character ahead of the disconnect banner, and a Smart Follow reattach never receives them. A port error notice does not end a character, since the port stays open. Ending the session yourself (closing the tab, **Disconnect**, removing the profile) drops an incomplete character instead of recording U+FFFD.
+
 #### Dedicated serial send box
 
 - `nexus.serial.openSendBox` opens or reveals **Serial Send: <profile name>**, a companion editor bound to one Standard or Smart Follow session. Direct input is the default for every new session. Opening enables dedicated input; closing or **Use Direct Terminal Input** (`nexus.serial.useDirectInput`) restores direct input and discards the draft. Hiding the editor retains both. Drafts and send history are never persisted.

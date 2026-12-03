@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import * as vscode from "vscode";
 import type { SessionLogger } from "../../logging/terminalLogger";
 import type { SessionTranscript } from "../../logging/sessionTranscriptLogger";
@@ -55,6 +56,17 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
   private shuttingDown = false;
   private activityIndicator = false;
   private readonly highlighterStream?: TerminalHighlighterStream;
+  /**
+   * Incremental UTF-8 decode of the port's output. A serial read returns
+   * whatever the UART and driver have buffered, often a few bytes, so a
+   * multibyte character routinely straddles two `portData` notifications;
+   * decoding each Buffer on its own renders both halves as U+FFFD. The sidecar
+   * forwards raw bytes (base64 per read), so this is the first point that sees
+   * text. One per PTY: a Standard tab opens its port once and never
+   * reconnects (a key press after a disconnect closes it), so no later stream
+   * exists for a held tail to leak into. Ended at disconnect and shutdown.
+   */
+  private readonly outputDecoder = new StringDecoder("utf8");
 
   private readonly observerHub: PtyObserverHub;
 
@@ -215,6 +227,8 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
     this.fireInputState();
     if (this.disposed) return;
     this.disconnected = true;
+    // Before the pause: see handleDisconnect.
+    this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
     // Extension deactivate reaches the PTYs here — force the buffered
@@ -237,6 +251,11 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
     this.connectionEpoch++;
     this.fireInputState();
     this.inputStateEmitter.dispose();
+    // A held partial character is dropped, not flushed: dispose on a live port
+    // is the user ending the session (closing the tab, Disconnect, removing the
+    // profile; a lost port has already flushed), so the character was cut off
+    // by that close, not by the device or the link. Recording U+FFFD in the
+    // transcript would mark a fault that never happened.
     this.highlighterStream?.dispose();
     this.observerHub.disposeAll();
 
@@ -279,8 +298,14 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
     if (this.disposed || this.disconnected) {
       return;
     }
-    this.observerHub.pauseIntervalMacros();
+    // `disconnected` first, so an observer reacting to the decoder tail cannot
+    // write into the lost port (writeProgrammatic checks it). The tail is the
+    // port's last output, so it goes out before the interval-macro pause (no
+    // output reaches observers after they are paused) and before the input
+    // state change, whose listeners may close the terminal synchronously.
     this.disconnected = true;
+    this.flushOutputDecoder();
+    this.observerHub.pauseIntervalMacros();
     this.connectionEpoch++;
     this.fireInputState();
     if (this.disposed) return;
@@ -394,13 +419,42 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
   }
 
   private handleData(eventSessionId: string, data: Buffer): void {
-    const output = data.toString("utf8");
+    // A read that is only the head of a split character decodes to "": nothing
+    // to show yet, and the read carrying the rest reports the activity.
+    const output = this.outputDecoder.write(data);
+    if (output.length === 0) {
+      return;
+    }
+    this.emitOutput(output);
+    this.callbacks.onDataReceived?.(eventSessionId);
+  }
+
+  /**
+   * The single fan-out point for decoded port output: the output log, the
+   * transcript, every observer (scripts, macro auto-trigger, Copy All capture)
+   * and the highlighter/terminal all see the same text.
+   */
+  private emitOutput(output: string): void {
     this.logger.logOutput?.(`serial stdout ${JSON.stringify(output)}`);
     this.transcript?.write(output);
     this.observerHub.notifyOutput(output, this.highlighterStream, this.highlighter, (rendered) =>
       this.writeEmitter.fire(rendered)
     );
-    this.callbacks.onDataReceived?.(eventSessionId);
+  }
+
+  /**
+   * Ends the decoder and emits what it was holding, ahead of the highlighter
+   * and transcript flushes and the banner. A held tail is a character the port
+   * was lost in the middle of; `end()` renders it as one U+FFFD where it
+   * happened, rather than losing it without a trace. Not called for a
+   * `portError` notification: the sidecar reports a port error without closing
+   * the port, so the rest of the character may still arrive.
+   */
+  private flushOutputDecoder(): void {
+    const tail = this.outputDecoder.end();
+    if (tail.length > 0) {
+      this.emitOutput(tail);
+    }
   }
 
 }

@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import * as vscode from "vscode";
 import type { SerialDeviceHint, SerialProfile, SerialSessionStatus } from "../../models/config";
 import type { SessionLogger } from "../../logging/terminalLogger";
@@ -114,6 +115,19 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
   private lastStoppedHintAt = 0;
   private pollTimer?: ReturnType<typeof setInterval>;
   private readonly highlighterStream?: TerminalHighlighterStream;
+  /**
+   * Incremental UTF-8 decode of the attached port's output. A serial read
+   * returns whatever the UART and driver have buffered, often a few bytes, so a
+   * multibyte character routinely straddles two `portData` notifications;
+   * decoding each Buffer on its own renders both halves as U+FFFD. The sidecar
+   * forwards raw bytes (base64 per read), so this is the first point that sees
+   * text. Ended (which also clears it) when the port is lost or the session
+   * stops, and replaced at every attach: bytes held from one device must never
+   * prefix the next device's (or the same device's next) first output, and the
+   * replacement makes that hold at the attach itself instead of depending on
+   * every path off a port remembering to end the decoder.
+   */
+  private outputDecoder = new StringDecoder("utf8");
   private readonly unsubscribeData: () => void;
   private readonly unsubscribeError: () => void;
   private readonly unsubscribeDisconnect: () => void;
@@ -319,6 +333,9 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
     this.fireInputState();
     if (this.disposed) return;
     this.stopPolling();
+    // Before the pause: see handleTransportDisconnect. `stopped` already keeps
+    // an observer reacting to the tail from writing (writeProgrammatic checks it).
+    this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
     // Extension deactivate reaches the PTYs here — force the buffered
@@ -348,6 +365,11 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
     this.openingSessionId = undefined;
     this.openingPort = false;
     this.openingData.clear();
+    // A held partial character is dropped, not flushed: dispose on an attached
+    // port is the user ending the session (closing the tab, Disconnect,
+    // removing the profile; a lost port has already flushed), so the character
+    // was cut off by that close, not by the device or the link. Recording
+    // U+FFFD in the transcript would mark a fault that never happened.
     this.stopPolling();
     this.highlighterStream?.dispose();
     this.observerHub.disposeAll();
@@ -625,6 +647,9 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
       this.transportSessionId = sessionId;
       this.currentPath = path;
       this.connectionEpoch++;
+      // A new byte stream, whether another device or the same one re-enumerated:
+      // fresh before its first output, replayed or live, can be decoded.
+      this.outputDecoder = new StringDecoder("utf8");
       this.openingSessionId = undefined;
       this.openingPort = false;
       this.callbacks.onTransportSessionChanged?.(sessionId);
@@ -659,13 +684,42 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
   }
 
   private handleData(data: Buffer): void {
-    const output = data.toString("utf8");
+    // A read that is only the head of a split character decodes to "": nothing
+    // to show yet, and the read carrying the rest reports the activity.
+    const output = this.outputDecoder.write(data);
+    if (output.length === 0) {
+      return;
+    }
+    this.emitOutput(output);
+    this.callbacks.onDataReceived?.();
+  }
+
+  /**
+   * The single fan-out point for decoded port output: the output log, the
+   * transcript, every observer (scripts, macro auto-trigger, Copy All capture)
+   * and the highlighter/terminal all see the same text.
+   */
+  private emitOutput(output: string): void {
     this.logger.logOutput?.(`smart serial stdout ${JSON.stringify(output)}`);
     this.transcript?.write(output);
     this.observerHub.notifyOutput(output, this.highlighterStream, this.highlighter, (rendered) =>
       this.writeEmitter.fire(rendered)
     );
-    this.callbacks.onDataReceived?.();
+  }
+
+  /**
+   * Ends the decoder and emits what it was holding, ahead of the highlighter
+   * and transcript flushes and the banner. A held tail is a character the port
+   * was lost in the middle of; `end()` renders it as one U+FFFD where it
+   * happened, rather than losing it without a trace. Not called for a
+   * `portError` notification: the sidecar reports a port error without closing
+   * the port, so the rest of the character may still arrive.
+   */
+  private flushOutputDecoder(): void {
+    const tail = this.outputDecoder.end();
+    if (tail.length > 0) {
+      this.emitOutput(tail);
+    }
   }
 
   private async handleConnected(
@@ -718,6 +772,12 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
     if (this.disposed || this.stopped) {
       return;
     }
+    // Detach first, so an observer reacting to the decoder tail cannot write
+    // into the lost port (writeProgrammatic and handleInput check it). The tail
+    // is the port's last output, so it goes out before the interval-macro
+    // pause: no output reaches observers after they are paused.
+    this.transportSessionId = undefined;
+    this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
     this.transcript?.flush?.();
@@ -726,7 +786,6 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
     // A waiting tab must stop producing focus/mouse reports, and the next
     // (possibly different) device must not inherit this one's modes.
     this.writeEmitter.fire(RESET_INTERACTIVE_MODES);
-    this.transportSessionId = undefined;
     this.connectionEpoch++;
     this.currentPath = undefined;
     this.callbacks.onTransportSessionChanged?.(undefined);
