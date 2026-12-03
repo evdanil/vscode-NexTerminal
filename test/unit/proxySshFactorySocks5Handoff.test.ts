@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import net from "node:net";
 import type { Duplex } from "node:stream";
-import type { SFTPWrapper } from "ssh2";
+import { Client, type SFTPWrapper } from "ssh2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServerConfig } from "../../src/models/config";
 import type { SecretVault, SshConnection } from "../../src/services/ssh/contracts";
@@ -36,7 +36,9 @@ type ReplyMode =
   /** Reply, banner and binary in ONE write — the case that lost the banner. */
   | "coalesced"
   /** Reply alone; banner and binary in a separate, later write. */
-  | "separate";
+  | "separate"
+  /** Reply alone, then a clean FIN a little later, as a target that hangs up. */
+  | "fin";
 
 /**
  * A minimal no-auth SOCKS5 proxy that never dials anything: it answers CONNECT
@@ -72,6 +74,10 @@ async function startSocks5Fixture(mode: ReplyMode): Promise<{ port: number; rese
       stage = "open";
       if (mode === "coalesced") {
         client.write(Buffer.concat([REPLY, BANNER, BINARY]));
+      } else if (mode === "fin") {
+        client.write(REPLY);
+        // Late enough that the FIN is not read inside the take-over window.
+        setTimeout(() => client.end(), 20);
       } else {
         client.write(REPLY);
         setTimeout(() => client.write(Buffer.concat([BANNER, BINARY])), 25);
@@ -178,6 +184,19 @@ function consumingAuthFactory(observed: {
   } as unknown as SilentAuthSshFactory;
 }
 
+/** Records uncaught exceptions for the rest of the test. */
+function captureUncaught(): unknown[] {
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown): void => {
+    uncaught.push(error);
+  };
+  process.on("uncaughtException", onUncaught);
+  cleanups.push(() => {
+    process.removeListener("uncaughtException", onUncaught);
+  });
+  return uncaught;
+}
+
 /** Listener counts of a plain connected client socket nobody else has touched. */
 async function baselineCounts(port: number): Promise<ListenerCounts> {
   const socket = net.connect(port, "127.0.0.1");
@@ -216,23 +235,22 @@ describe("SOCKS5 hand-over to ssh2 (real socks library, loopback TCP)", () => {
 
     // Neither the library's handlers nor the collector remain: the consumer
     // is the first `data` listener, and nothing swallows its ends. The one
-    // `error` listener (and its `newListener` watch) is holdErrorsUntilOwned,
-    // which steps aside once the consumer adds its own — see the reset test.
+    // extra `error` and `close` listener (and the `newListener` watch) are
+    // holdErrorsUntilOwned, which steps aside once the consumer adds an
+    // `error` listener — see the reset test.
     expect(observed.pausedAtHandoff).toBe(true);
-    expect(observed.countsAtHandoff).toEqual({ ...baseline, error: baseline.error + 1, newListener: baseline.newListener + 1 });
+    expect(observed.countsAtHandoff).toEqual({
+      ...baseline,
+      error: baseline.error + 1,
+      close: baseline.close + 1,
+      newListener: baseline.newListener + 1
+    });
     expect(observed.countsAtHandoff?.data).toBe(0);
   });
 
   it("holds a reset that lands before ssh2 attaches, and hands it to ssh2's error listener", async () => {
     const fixture = await startSocks5Fixture("coalesced");
-    const uncaught: unknown[] = [];
-    const onUncaught = (error: unknown): void => {
-      uncaught.push(error);
-    };
-    process.on("uncaughtException", onUncaught);
-    cleanups.push(() => {
-      process.removeListener("uncaughtException", onUncaught);
-    });
+    const uncaught = captureUncaught();
     const observed: { delivered?: NodeJS.ErrnoException; countsAfterAttach?: ListenerCounts } = {};
     const authFactory = {
       promptExclusively: <T>(ask: () => Promise<T>) => ask(),
@@ -267,6 +285,81 @@ describe("SOCKS5 hand-over to ssh2 (real socks library, loopback TCP)", () => {
     expect(observed.delivered?.code).toBe("ECONNRESET");
     // The guard has stepped aside: the consumer's listener is the only one.
     expect(observed.countsAfterAttach).toMatchObject({ error: 1, newListener: 0 });
+  });
+
+  it("keeps holding a reset when an error listener is added and removed in one tick", async () => {
+    const fixture = await startSocks5Fixture("coalesced");
+    const uncaught = captureUncaught();
+    const observed: { delivered?: NodeJS.ErrnoException } = {};
+    const authFactory = {
+      promptExclusively: <T>(ask: () => Promise<T>) => ask(),
+      connect: vi.fn(async (_server: ServerConfig, options?: { sockFactory?: () => Promise<Duplex> }) => {
+        const socket = (await options!.sockFactory!()) as net.Socket;
+        fixture.reset();
+        for (let waited = 0; !socket.destroyed && waited < 2_000; waited += 5) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+
+        // A transient listener owns nothing: replaying to it would find no
+        // listener by the time the replay runs.
+        const transient = (): void => undefined;
+        socket.on("error", transient);
+        socket.removeListener("error", transient);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        socket.on("error", (error: NodeJS.ErrnoException) => {
+          observed.delivered = error;
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        return makeFakeConnection();
+      })
+    } as unknown as SilentAuthSshFactory;
+    const factory = new ProxySshFactory(authFactory, () => undefined, vault, 5_000);
+
+    const connection = await factory.connect(target(fixture.port));
+    cleanups.push(() => connection.dispose());
+
+    // ⊘ A guard that replays without re-checking threw ECONNRESET uncaught.
+    expect(uncaught).toEqual([]);
+    expect(observed.delivered?.code).toBe("ECONNRESET");
+  });
+
+  it("fails a real ssh2 login promptly when the target hangs up right after the reply", async () => {
+    const { port: proxyPort } = await startSocks5Fixture("fin");
+    const uncaught = captureUncaught();
+    const observed: { error?: Error; elapsedMs?: number } = {};
+    const authFactory = {
+      promptExclusively: <T>(ask: () => Promise<T>) => ask(),
+      connect: vi.fn(async (_server: ServerConfig, options?: { sockFactory?: () => Promise<Duplex> }) => {
+        const socket = (await options!.sockFactory!()) as net.Socket;
+        // The login's async work; the FIN lands and the socket closes here.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(socket.destroyed).toBe(true);
+
+        const client = new Client();
+        const started = Date.now();
+        observed.error = await new Promise<Error>((resolve) => {
+          client.once("error", resolve);
+          client.once("ready", () => resolve(new Error("unexpected ready")));
+          client.connect({ sock: socket, username: "root", password: "pw", readyTimeout: 3_000 });
+        });
+        observed.elapsedMs = Date.now() - started;
+        client.end();
+        return makeFakeConnection();
+      })
+    } as unknown as SilentAuthSshFactory;
+    const factory = new ProxySshFactory(authFactory, () => undefined, vault, 5_000);
+
+    const connection = await factory.connect(target(proxyPort));
+    cleanups.push(() => connection.dispose());
+
+    // ⊘ Without the held close, ssh2 was handed a socket that had already
+    // closed and waited out its readyTimeout ("Timed out while waiting for
+    // handshake").
+    expect(uncaught).toEqual([]);
+    expect(observed.error?.message).toBe("The proxy closed the tunnel before SSH started");
+    expect(observed.elapsedMs).toBeLessThan(1_000);
   });
 
   describe("a tunnel that fails between the SOCKS reply and the hand-over", () => {
@@ -313,7 +406,25 @@ describe("SOCKS5 hand-over to ssh2 (real socks library, loopback TCP)", () => {
       expect(seen.socket && listenerCounts(seen.socket)).toMatchObject({ data: 0, error: 0, readable: 0 });
     });
 
-    it("rejects as a proxy failure when the socket closes, and leaves no listener behind", async () => {
+    it("rejects as a proxy failure when the stream ends, rather than unshifting into an ended stream", async () => {
+      const { port: proxyPort } = await startSocks5Fixture("coalesced");
+      // EOF inside the window, as net.Socket's own onread delivers it.
+      const seen = failSocketInHandoverWindow(proxyPort, (socket) => {
+        socket.push(null);
+        socket.read(0);
+      });
+      const factory = new ProxySshFactory(rejectingAuthFactory(), () => undefined, vault, 5_000);
+
+      // ⊘ Without the `end` watch the bytes were unshifted after `end`
+      // ("stream.unshift() after end event") and a dead socket handed on.
+      await expect(factory.connect(target(proxyPort))).rejects.toThrow(
+        /^Proxy connection failed \(socks5 127\.0\.0\.1:\d+\): the tunnel closed before the SSH server's identification could be read$/
+      );
+      expect(seen.socket?.destroyed).toBe(true);
+      expect(seen.socket && listenerCounts(seen.socket)).toMatchObject({ data: 0, error: 0, readable: 0 });
+    });
+
+    it("rejects as a proxy failure when the socket is destroyed, and leaves no listener behind", async () => {
       const { port: proxyPort } = await startSocks5Fixture("coalesced");
       const seen = failSocketInHandoverWindow(proxyPort, (socket) => socket.destroy());
       const factory = new ProxySshFactory(rejectingAuthFactory(), () => undefined, vault, 5_000);
@@ -324,8 +435,8 @@ describe("SOCKS5 hand-over to ssh2 (real socks library, loopback TCP)", () => {
       expect(seen.socket?.destroyed).toBe(true);
       const counts = seen.socket && listenerCounts(seen.socket);
       expect(counts).toMatchObject({ data: 0, error: 0, readable: 0 });
-      // The 'end'/'close' listeners the window added are gone too: only
-      // net.Socket's own remain, as on an untouched socket.
+      // The `end` listener the window added is gone too: only net.Socket's
+      // own remain, as on an untouched socket.
       const baseline = await baselineCounts(proxyPort);
       expect(counts?.end).toBe(baseline.end);
       expect(counts?.close).toBe(baseline.close);
