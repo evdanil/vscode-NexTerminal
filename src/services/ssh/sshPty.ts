@@ -2,6 +2,7 @@ import { findCredentialProviderError } from "../credentials/credentialProviderEr
 import { showExternalCredentialError } from "../credentials/externalCredentialUi";
 import { randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import * as vscode from "vscode";
 import type { ServerConfig } from "../../models/config";
 import type { StartFence } from "./startFenceWatcher";
@@ -81,6 +82,16 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
 
   private readonly observerHub: PtyObserverHub;
   private readonly oscFilter = new OscContextFilter();
+  /**
+   * Incremental UTF-8 decode of the live shell channel. SSH frames its own
+   * packets, but channel data boundaries follow the remote writes, the packet
+   * size and the window, never character boundaries, so a multibyte character
+   * can straddle two `data` events; decoding each Buffer on its own renders
+   * both halves as U+FFFD. One decoder per connection, created when the shell
+   * opens and ended at disconnect, so bytes held from a dead connection can
+   * never prefix the next connection's first output.
+   */
+  private outputDecoder?: StringDecoder;
 
   public constructor(
     private readonly serverConfig: ServerConfig,
@@ -184,6 +195,7 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     // reconnectable-disconnect path.
     this.disconnected = true;
     this.observerHub.pauseIntervalMacros();
+    this.flushOutputDecoder();
     this.highlighterStream?.flush();
     // Extension deactivate reaches the PTYs here. The transcript writer is
     // buffered, so anything still queued has to be forced out now.
@@ -207,6 +219,8 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     this.disposed = true;
     this.releaseConnectFence();
     this.oscFilter.reset();
+    // Nothing can render or log a held partial character any more: drop it.
+    this.outputDecoder = undefined;
     this.highlighterStream?.dispose();
     this.stream?.destroy();
     this.connection?.dispose();
@@ -230,6 +244,7 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     }
     this.observerHub.pauseIntervalMacros();
     this.disconnected = true;
+    this.flushOutputDecoder();
     this.highlighterStream?.flush();
     // The session can sit disconnected indefinitely (or be reconnected), so the
     // buffered transcript tail must reach disk at the moment of disconnect.
@@ -437,6 +452,11 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
       this.connection = connection;
       this.stream = stream;
       this.disconnected = false;
+      // Fresh per connection (see `outputDecoder`). The data handler keeps its
+      // own reference; its generation guard already drops a superseded stream's
+      // events, so no other connection's bytes ever reach this decoder.
+      const decoder = new StringDecoder("utf8");
+      this.outputDecoder = decoder;
 
       this.callbacks.onSessionOpened(this.sessionId);
       this.logger.log(`connected to ${this.serverConfig.name}`);
@@ -459,19 +479,24 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
         if (this.disposed || this.disconnected || generation !== this.connectionGeneration) {
           return;
         }
-        const rawText = typeof data === "string" ? data : data.toString("utf8");
-        const text = this.oscFilter.filter(rawText);
-        this.logger.logOutput?.(`stdout ${JSON.stringify(text)}`);
-        this.transcript?.write(text);
-        this.observerHub.notifyOutput(text, this.highlighterStream, this.highlighter, (rendered) =>
-          this.writeEmitter.fire(rendered)
-        );
+        // A chunk that is only the head of a split character decodes to "":
+        // nothing to show yet, and the chunk carrying the rest reports activity.
+        const rawText = typeof data === "string" ? data : decoder.write(data);
+        if (rawText.length === 0) {
+          return;
+        }
+        this.emitOutput(rawText);
         this.callbacks.onDataReceived?.(this.sessionId);
       });
       stream.on("end", () => this.handleDisconnect(generation, "remote-closed"));
       stream.on("close", () => this.handleDisconnect(generation));
       stream.on("error", (error: Error) => {
         this.logger.log(`error ${error.message}`);
+        // The held tail belongs ahead of the error notice, but only this
+        // connection's: a superseded stream must not end the live decoder.
+        if (generation === this.connectionGeneration) {
+          this.flushOutputDecoder();
+        }
         this.highlighterStream?.flush();
         this.writeEmitter.fire(`\r\n[Nexus SSH Error] ${error.message}\r\n`);
         this.handleDisconnect(generation);
@@ -507,6 +532,41 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
       } else {
         void vscode.window.showErrorMessage(notice);
       }
+    }
+  }
+
+  /**
+   * The single fan-out point for decoded shell output: the output log, the
+   * transcript, every observer (scripts, macro auto-trigger, Copy All capture)
+   * and the highlighter/terminal all see the same text, after UTF-8 decoding
+   * and the OSC context filter.
+   */
+  private emitOutput(rawText: string): void {
+    const text = this.oscFilter.filter(rawText);
+    this.logger.logOutput?.(`stdout ${JSON.stringify(text)}`);
+    this.transcript?.write(text);
+    this.observerHub.notifyOutput(text, this.highlighterStream, this.highlighter, (rendered) =>
+      this.writeEmitter.fire(rendered)
+    );
+  }
+
+  /**
+   * Ends the connection's decoder and emits what it was holding, ahead of the
+   * disconnect banner and the highlighter/transcript flushes. A held tail is a
+   * sequence the connection died in the middle of. `end()` renders it as
+   * U+FFFD, so the terminal, the transcript and a waiting script all record
+   * that output was cut short rather than losing it without a trace; that is
+   * also what the old per-chunk decode showed for the same bytes. What it must
+   * never do is survive into the next connection, and clearing the field here
+   * guarantees that. Idempotent across the error/end/close events of one
+   * teardown.
+   */
+  private flushOutputDecoder(): void {
+    const decoder = this.outputDecoder;
+    this.outputDecoder = undefined;
+    const tail = decoder?.end() ?? "";
+    if (tail.length > 0) {
+      this.emitOutput(tail);
     }
   }
 
