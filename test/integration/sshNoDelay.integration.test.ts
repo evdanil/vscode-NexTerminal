@@ -112,16 +112,18 @@ async function startHttpConnectProxy(): Promise<number> {
       const [, authority] = head.split(" ");
       const [host, targetPort] = authority.split(":");
       const upstream = net.connect(Number(targetPort), host, () => {
-        client.write("HTTP/1.1 200 Connection established\r\n\r\n");
-        // Relay the server's bytes only once the client has spoken, as a real
-        // network's round trip would. On loopback the server's banner can land
-        // in the same read as the 200, and ProxySshFactory's handshake hands
-        // the socket on with that banner unshifted into a flowing stream
-        // nobody listens to yet — a separate limitation, not this test's
-        // subject. ssh2 sends its own ident only once it is listening.
         upstream.on("error", () => undefined);
         client.pipe(upstream);
-        client.once("data", () => upstream.pipe(client));
+        // Deliberately coalesce the CONNECT response and the SSH server's
+        // first bytes in a single write. Do not defer the server's banner
+        // until the client speaks: that masked the HTTP handoff bug (#354).
+        upstream.once("data", (chunk: Buffer) => {
+          client.write(Buffer.concat([
+            Buffer.from("HTTP/1.1 200 Connection established\r\n\r\n"),
+            chunk
+          ]));
+          upstream.pipe(client);
+        });
       });
       sockets.add(upstream);
     };
@@ -230,7 +232,7 @@ describe("TCP_NODELAY on SSH sockets (issue #353)", () => {
     expect(sockets[0].destroyed).toBe(false);
   });
 
-  it("is set on the HTTP CONNECT proxy's socket the login runs over", async () => {
+  it("is set on the HTTP CONNECT socket and login succeeds with a coalesced SSH banner", async () => {
     const ssh = await startSshServer();
     const proxyPort = await startHttpConnectProxy();
     const target = server("via-http", ssh.port, { proxy: { type: "http", host: "127.0.0.1", port: proxyPort } });

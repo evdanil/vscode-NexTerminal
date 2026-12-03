@@ -1,5 +1,6 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import type { Duplex } from "node:stream";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { Duplex } from "node:stream";
+import type { AddressInfo, Socket as NetSocket } from "node:net";
 import type { SFTPWrapper } from "ssh2";
 import type { HttpConnectProxy, ServerConfig, Socks5Proxy } from "../../src/models/config";
 import type { ContextAwareSshFactory, PasswordPrompt, SecretVault, SshCommandChannel, SshConnection, SshConnector } from "../../src/services/ssh/contracts";
@@ -112,6 +113,7 @@ function createMockHttpSocket() {
       }
       return socket;
     }),
+    pause: vi.fn(),
     unshift: vi.fn(),
     emitData: (raw: string | Buffer) => {
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
@@ -167,6 +169,19 @@ async function waitForSocketWrite(socket: { write: { mock: { calls: unknown[][] 
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   throw new Error("Timed out waiting for HTTP CONNECT request write");
+}
+
+/** Fails with "still pending" instead of letting a promise that never settles run into the test timeout. */
+async function settleWithin<T>(promise: Promise<T>, ms = 2_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`still pending after ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([promise, pending]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 describe("ProxiedSshConnection", () => {
@@ -1136,9 +1151,411 @@ describe("ProxySshFactory", () => {
     socket.emitData("HTTP/1.1 200 OK\r\nProxy-Agent: test\r\n\r\nSSH-2.0-test-banner");
     await promise;
 
+    expect(socket.pause).toHaveBeenCalledTimes(1);
+    expect(socket.pause.mock.invocationCallOrder[0]).toBeLessThan(socket.unshift.mock.invocationCallOrder[0]);
     expect(socket.unshift).toHaveBeenCalledTimes(1);
     const pushed = socket.unshift.mock.calls[0][0] as Buffer;
     expect(pushed.toString()).toBe("SSH-2.0-test-banner");
+  });
+
+  it.each(["combined", "binary", "fragmented", "header-only", "large-payload"])(
+    "preserves the HTTP CONNECT tunnel bytes until the consumer resumes (%s)",
+    async (mode) => {
+      const server = makeServer({
+        proxy: { type: "http", host: "proxy.local", port: 3128 }
+      });
+      // A real Readable's flowing/unshift semantics, not a mock that merely
+      // records calls. push() supplies the exact TCP read boundaries.
+      const stream = new Duplex({
+        read() {},
+        write(_chunk, _encoding, callback) { callback(); }
+      });
+      const socket = Object.assign(stream, {
+        setTimeout: vi.fn((_ms: number, callback?: () => void) => {
+          if (callback) stream.once("timeout", callback);
+          return stream;
+        })
+      });
+      const write = vi.spyOn(socket, "write");
+      await mockNetCreateConnectionWithSocket(socket);
+      const header = Buffer.from("HTTP/1.1 200 OK\r\nProxy-Agent: test\r\n\r\n");
+      const banner = Buffer.from("SSH-2.0-test-banner\r\n");
+      const binary = Buffer.from([0x00, 0xff, 0x80, 0xc3, 0x28, 0xfe]);
+      const trailing = mode === "header-only" ? Buffer.alloc(0)
+        : mode === "combined" ? banner
+        : mode === "large-payload" ? Buffer.concat([banner, Buffer.alloc(65536, 0xff)])
+        : Buffer.concat([banner, binary]);
+      const later = Buffer.from([0x01, 0x02, 0xff]);
+
+      let connection: SshConnection | undefined;
+      try {
+        const factory = await createFactory();
+        const promise = factory.connect(server);
+        await waitForSocketWrite({ write });
+        if (mode === "fragmented") {
+          socket.push(header.subarray(0, -1));
+          socket.push(Buffer.concat([header.subarray(-1), trailing]));
+        } else {
+          socket.push(Buffer.concat([header, trailing]));
+        }
+        connection = await promise;
+
+        // Authentication may not attach its reader immediately. Any subsequent
+        // data must also stay buffered until that reader explicitly resumes.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        socket.push(later);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const paused = socket.readableFlowing === false;
+        expect(socket.listenerCount("data")).toBe(0);
+        expect(socket.destroyed).toBe(false);
+
+        const received: Buffer[] = [];
+        socket.on("data", (chunk: Buffer) => received.push(chunk));
+        socket.resume();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        // Not toEqual: a 64 KiB Buffer diff takes minutes to render on failure.
+        const got = Buffer.concat(received);
+        const want = Buffer.concat([trailing, later]);
+        expect(got.length).toBe(want.length);
+        expect(got.equals(want)).toBe(true);
+        expect(paused).toBe(true);
+        expect(socket.setTimeout).toHaveBeenLastCalledWith(0);
+        expect(socket.listenerCount("timeout")).toBe(0);
+
+        const onClose = vi.fn();
+        connection.onClose(onClose);
+        connection.dispose();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(socket.destroyed).toBe(true);
+        expect(onClose).toHaveBeenCalledTimes(1);
+      } finally {
+        connection?.dispose();
+        socket.destroy();
+      }
+    }
+  );
+
+  // A real proxy on loopback: end, close, error and timeout arrive in the order
+  // and form Node really produces them. A call-recording mock cannot show that a
+  // handshake whose proxy hung up never settles — the bug these tests pin.
+  describe("HTTP CONNECT handshake lifecycle over loopback TCP", () => {
+    const httpServer = (): ServerConfig => makeServer({ proxy: { type: "http", host: "proxy.local", port: 3128 } });
+    const okHeader = Buffer.from("HTTP/1.1 200 Connection established\r\n\r\n");
+    const opened: NetSocket[] = [];
+    let closeProxy: (() => Promise<void>) | undefined;
+
+    afterEach(async () => {
+      for (const socket of opened.splice(0)) {
+        socket.destroy();
+      }
+      await closeProxy?.();
+      closeProxy = undefined;
+    });
+
+    /** Starts a proxy that runs `answer` once the CONNECT request is complete; routes the factory's dial to it. */
+    async function startProxy(answer: (proxySide: NetSocket) => void) {
+      const realNet = await vi.importActual<typeof import("node:net")>("node:net");
+      // Only the sides that received a CONNECT: the baseline socket below connects too.
+      const proxySides: NetSocket[] = [];
+      const clientSockets: NetSocket[] = [];
+      const proxy = realNet.createServer((proxySide) => {
+        opened.push(proxySide);
+        proxySide.on("error", () => {});
+        let request = Buffer.alloc(0);
+        let answered = false;
+        proxySide.on("data", (chunk: Buffer) => {
+          request = Buffer.concat([request, chunk]);
+          if (!answered && request.includes("\r\n\r\n")) {
+            answered = true;
+            proxySides.push(proxySide);
+            answer(proxySide);
+          }
+        });
+      });
+      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+      const { port } = proxy.address() as AddressInfo;
+      closeProxy = () => new Promise<void>((resolve) => proxy.close(() => resolve()));
+      const netMod = await import("node:net");
+      (netMod.createConnection as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+        (_port: number, _host: string, onConnect?: () => void) => {
+          const socket = realNet.createConnection(port, "127.0.0.1", onConnect);
+          clientSockets.push(socket);
+          opened.push(socket);
+          return socket;
+        }
+      );
+      // Listener counts of a plain connected socket: Node's own listeners, none of the handshake's.
+      const plain = realNet.createConnection(port, "127.0.0.1");
+      opened.push(plain);
+      await new Promise<void>((resolve) => plain.once("connect", () => resolve()));
+      const baseline = listenerCounts(plain);
+      return { proxySides, clientSockets, baseline };
+    }
+
+    function listenerCounts(socket: NetSocket) {
+      return Object.fromEntries(
+        ["data", "end", "close", "error", "timeout", "newListener"].map((event) => [event, socket.listenerCount(event)])
+      ) as Record<"data" | "end" | "close" | "error" | "timeout" | "newListener", number>;
+    }
+
+    it("rejects promptly when the proxy closes before sending any response", async () => {
+      const { clientSockets } = await startProxy((proxySide) => proxySide.end());
+      const factory = await createFactory();
+
+      await expect(settleWithin(factory.connect(httpServer()))).rejects.toThrow(
+        /HTTP CONNECT proxy closed the connection before completing its response/
+      );
+      expect(clientSockets[0].destroyed).toBe(true);
+    });
+
+    it("rejects promptly when the proxy closes after an incomplete 200 header", async () => {
+      const { clientSockets } = await startProxy((proxySide) => proxySide.end("HTTP/1.1 200 Connection established\r\n"));
+      const factory = await createFactory();
+
+      await expect(settleWithin(factory.connect(httpServer()))).rejects.toThrow(
+        /HTTP CONNECT proxy closed the connection before completing its response/
+      );
+      expect(clientSockets[0].destroyed).toBe(true);
+    });
+
+    it("rejects promptly when the proxy socket errors before responding", async () => {
+      const { clientSockets } = await startProxy((proxySide) => proxySide.resetAndDestroy());
+      const factory = await createFactory();
+
+      await expect(settleWithin(factory.connect(httpServer()))).rejects.toThrow(/HTTP CONNECT proxy error: .*ECONNRESET/);
+      expect(clientSockets[0].destroyed).toBe(true);
+    });
+
+    it("rejects and destroys the socket when the proxy never answers within the timeout", async () => {
+      const { clientSockets } = await startProxy(() => {});
+      const factory = await createFactory();
+      // The public setter clamps to a 5 s floor; the idle timer itself is what is under test.
+      (factory as unknown as { proxyTimeoutMs: number }).proxyTimeoutMs = 100;
+
+      await expect(settleWithin(factory.connect(httpServer()))).rejects.toThrow(/HTTP CONNECT proxy handshake timed out/);
+      expect(clientSockets[0].destroyed).toBe(true);
+    });
+
+    it("hands off with no handshake listeners attached, keeping the tunnel bytes and error ownership for the consumer", async () => {
+      const banner = Buffer.from("SSH-2.0-test-banner\r\n");
+      const later = Buffer.from([0x00, 0xff, 0x80]);
+      const { proxySides, baseline } = await startProxy((proxySide) => proxySide.write(Buffer.concat([okHeader, banner])));
+      let atHandoff: ReturnType<typeof listenerCounts> | undefined;
+      let afterConsumerAttached: ReturnType<typeof listenerCounts> | undefined;
+      let received: Buffer | undefined;
+      let timerAfterHandoff: number | undefined;
+      authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
+        const socket = (await opts!.sockFactory!()) as NetSocket;
+        atHandoff = listenerCounts(socket);
+        timerAfterHandoff = socket.timeout;
+        // What ssh2's Client.connect does: own errors, then read.
+        socket.on("error", () => {});
+        afterConsumerAttached = listenerCounts(socket);
+        const chunks: Buffer[] = [];
+        socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+        socket.resume();
+        proxySides[0].write(later);
+        const expected = Buffer.concat([banner, later]);
+        await settleWithin((async () => {
+          while (Buffer.concat(chunks).length < expected.length) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+        })());
+        received = Buffer.concat(chunks);
+        return makeFakeConnection();
+      });
+      const factory = await createFactory();
+
+      await settleWithin(factory.connect(httpServer()));
+
+      // Only the hold (error, close, and its newListener watch) remains; no
+      // parser, no handshake early-close or timeout handler, and the idle timer is off.
+      expect(atHandoff).toEqual({
+        ...baseline,
+        error: baseline.error + 1,
+        close: baseline.close + 1,
+        newListener: baseline.newListener + 1
+      });
+      expect(timerAfterHandoff).toBe(0);
+      // The hold steps aside once the consumer owns errors: later errors reach only the consumer.
+      expect(afterConsumerAttached).toEqual({ ...baseline, error: baseline.error + 1 });
+      expect(received).toEqual(Buffer.concat([banner, later]));
+    });
+
+    it("holds an error raised after handoff until the consumer attaches, then delivers it, never uncaught", async () => {
+      const { proxySides } = await startProxy((proxySide) => proxySide.write(okHeader));
+      const uncaught = vi.fn();
+      process.on("uncaughtException", uncaught);
+      let consumerError: NodeJS.ErrnoException | undefined;
+      authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
+        const socket = (await opts!.sockFactory!()) as NetSocket;
+        // Login preparation (key file read, agent query) is still running and
+        // ssh2 has attached nothing when the proxy resets the tunnel.
+        proxySides[0].resetAndDestroy();
+        await settleWithin((async () => {
+          while (!socket.destroyed) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+        })());
+        // Let the socket's error emission run while nothing owns it.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        // ssh2's Client.connect now attaches its error listener to the dead socket;
+        // without the held error it would wait out its whole readyTimeout.
+        consumerError = await settleWithin(new Promise<Error>((resolve) => socket.once("error", resolve)), 500).catch(() => undefined);
+        return makeFakeConnection();
+      });
+      const factory = await createFactory();
+
+      try {
+        await settleWithin(factory.connect(httpServer()));
+        expect(uncaught).not.toHaveBeenCalled();
+        expect(consumerError?.code).toBe("ECONNRESET");
+      } finally {
+        process.removeListener("uncaughtException", uncaught);
+      }
+    });
+
+    it("keeps holding a held error when the first error listener is removed in the same tick", async () => {
+      const { proxySides } = await startProxy((proxySide) => proxySide.write(okHeader));
+      const uncaught = vi.fn();
+      process.on("uncaughtException", uncaught);
+      let consumerError: NodeJS.ErrnoException | undefined;
+      authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
+        const socket = (await opts!.sockFactory!()) as NetSocket;
+        proxySides[0].resetAndDestroy();
+        await settleWithin((async () => {
+          while (!socket.destroyed) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+        })());
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        // A transient listener (one that `once`-waits and is cancelled, say)
+        // is not the owner: the replay must not fire into an empty listener list.
+        const transient = (): void => {};
+        socket.on("error", transient);
+        socket.removeListener("error", transient);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        consumerError = await settleWithin(new Promise<Error>((resolve) => socket.once("error", resolve)), 500).catch(() => undefined);
+        return makeFakeConnection();
+      });
+      const factory = await createFactory();
+
+      try {
+        await settleWithin(factory.connect(httpServer()));
+        expect(uncaught).not.toHaveBeenCalled();
+        expect(consumerError?.code).toBe("ECONNRESET");
+      } finally {
+        process.removeListener("uncaughtException", uncaught);
+      }
+    });
+
+    it("keeps guarding errors when a listener is added and removed in one tick before anything is held", async () => {
+      const { proxySides } = await startProxy((proxySide) => proxySide.write(okHeader));
+      const uncaught = vi.fn();
+      process.on("uncaughtException", uncaught);
+      let consumerError: NodeJS.ErrnoException | undefined;
+      authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
+        const socket = (await opts!.sockFactory!()) as NetSocket;
+        const close = watchClose(socket);
+        // Nothing is held yet: the transient listener must not end the guard.
+        const transient = (): void => {};
+        socket.on("error", transient);
+        socket.removeListener("error", transient);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        proxySides[0].resetAndDestroy();
+        // net emits `error` before `close`, so the reset has gone unowned by now.
+        await close.wait();
+        consumerError = await settleWithin(new Promise<Error>((resolve) => socket.once("error", resolve)), 500).catch(() => undefined);
+        return makeFakeConnection();
+      });
+      const factory = await createFactory();
+
+      try {
+        await settleWithin(factory.connect(httpServer()));
+        expect(uncaught).not.toHaveBeenCalled();
+        expect(consumerError?.code).toBe("ECONNRESET");
+      } finally {
+        process.removeListener("uncaughtException", uncaught);
+      }
+    });
+
+    // Watches for the `close` event itself, which is what ssh2 must have missed
+    // for the hold to matter. Not `socket.closed` or `destroyed`: net sets both
+    // before it emits `close`, which waits for the handle to close, so a consumer
+    // attached in between still sees the close itself.
+    // Call it straight after handoff, before any await, so it cannot miss the event.
+    function watchClose(socket: NetSocket) {
+      let emitted = false;
+      const closed = new Promise<void>((resolve) => socket.once("close", () => {
+        emitted = true;
+        resolve();
+      }));
+      return { emitted: () => emitted, wait: () => settleWithin(closed) };
+    }
+
+    // With a real ssh2 Client as the consumer, attached once `ready` resolves —
+    // an async gap like the key-file read in buildConnectConfig. ssh2 never sees
+    // end/close that fired before it attached, so only the hold can fail it
+    // before readyTimeout.
+    async function attachSsh2After(socket: NetSocket, close: ReturnType<typeof watchClose>, ready: Promise<void>) {
+      await ready;
+      const closedBeforeAttach = close.emitted();
+      const { Client } = await import("ssh2");
+      const client = new Client();
+      const errors: Error[] = [];
+      client.on("error", (error: Error) => errors.push(error));
+      const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+      const failed = new Promise<void>((resolve) => client.once("error", () => resolve()));
+      client.connect({ sock: socket, username: "user", readyTimeout: 60_000 });
+      return { client, errors, closed, failed, closedBeforeAttach };
+    }
+
+    it.each([
+      ["in the same segment as the 200", (proxySide: NetSocket) => proxySide.end(okHeader)],
+      ["30 ms after the 200", (proxySide: NetSocket) => {
+        proxySide.write(okHeader);
+        setTimeout(() => proxySide.end(), 30);
+      }]
+    ])("fails ssh2 at once when the proxy closes the tunnel cleanly %s, before ssh2 attaches", async (_label, answer) => {
+      await startProxy(answer);
+      let outcome: Awaited<ReturnType<typeof attachSsh2After>> | undefined;
+      authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
+        const socket = (await opts!.sockFactory!()) as NetSocket;
+        // Attach only once the tunnel has closed, so the premise holds by construction.
+        const close = watchClose(socket);
+        outcome = await attachSsh2After(socket, close, close.wait());
+        await settleWithin(outcome.failed, 1_000).catch(() => undefined);
+        outcome.client.end();
+        return makeFakeConnection();
+      });
+      const factory = await createFactory();
+
+      await settleWithin(factory.connect(httpServer()), 3_000);
+
+      // The premise: the tunnel really was gone before ssh2 attached.
+      expect(outcome?.closedBeforeAttach).toBe(true);
+      expect(outcome?.errors.map((error) => error.message)).toEqual(["The proxy closed the tunnel before SSH started"]);
+    });
+
+    it("leaves a FIN behind buffered tunnel bytes to ssh2, holding nothing", async () => {
+      const banner = Buffer.from("SSH-2.0-test-banner\r\n");
+      await startProxy((proxySide) => proxySide.end(Buffer.concat([okHeader, banner])));
+      let outcome: Awaited<ReturnType<typeof attachSsh2After>> | undefined;
+      authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
+        const socket = (await opts!.sockFactory!()) as NetSocket;
+        outcome = await attachSsh2After(socket, watchClose(socket), new Promise<void>((resolve) => setTimeout(resolve, 100)));
+        await settleWithin(outcome.closed, 1_000);
+        return makeFakeConnection();
+      });
+      const factory = await createFactory();
+
+      await settleWithin(factory.connect(httpServer()), 3_000);
+
+      // The buffered banner kept the paused socket open; ssh2 read it and then the
+      // FIN itself, so the hold must not add its own "closed" report.
+      expect(outcome?.closedBeforeAttach).toBe(false);
+      expect(outcome?.errors.map((error) => error.message)).not.toContain("The proxy closed the tunnel before SSH started");
+    });
   });
 
   it("emits onClose when an HTTP CONNECT proxy socket closes after connection", async () => {

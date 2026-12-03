@@ -113,6 +113,66 @@ function normalizeProxyTimeoutMs(timeoutMs: number): number {
   return normalizeBoundedNumber(timeoutMs, 60_000, 5_000, 300_000);
 }
 
+/**
+ * Owns a handed-off tunnel socket's `error` events until its consumer attaches
+ * its own listener.
+ *
+ * The login does async work between receiving the socket and ssh2's
+ * `Client.connect` attaching listeners (reading a key file, querying an agent,
+ * re-checking the credential record). An `error` in that window — a proxy reset
+ * — with no listener attached is thrown as an uncaught exception in the shared
+ * extension host. Simply swallowing it is no better: the socket is then already
+ * closed, and ssh2, handed a dead socket, waits out its whole `readyTimeout`
+ * before reporting a handshake timeout. So the first error is held and
+ * re-emitted to the first `error` listener that is added — the consumer — and
+ * this hold steps aside, so every later error reaches the consumer directly.
+ *
+ * A clean close in that window strands ssh2 the same way. The socket is paused,
+ * but with nothing buffered a FIN still ends it, and it auto-destroys before
+ * ssh2 is listening for `end` or `close`. A `close` before ownership is
+ * therefore held as an error too. It cannot hide bytes ssh2 would have read: a
+ * paused socket with buffered data does not end, so it does not close.
+ */
+function holdErrorsUntilOwned(socket: net.Socket): void {
+  let unowned: Error | undefined;
+  const hold = (error: Error): void => {
+    unowned ??= error;
+  };
+  const holdClose = (): void => {
+    unowned ??= new Error("The proxy closed the tunnel before SSH started");
+  };
+  function arm(): void {
+    socket.on("error", hold);
+    socket.on("close", holdClose);
+    // Last, so arming itself is not seen as the consumer's listener.
+    socket.on("newListener", onNewListener);
+  }
+  function onNewListener(event: string | symbol): void {
+    if (event !== "error") {
+      return;
+    }
+    socket.removeListener("error", hold);
+    socket.removeListener("close", holdClose);
+    socket.removeListener("newListener", onNewListener);
+    // Deferred: `newListener` fires before the consumer's listener is added,
+    // and ssh2 attaches its close/end listeners in the same call.
+    process.nextTick(() => {
+      // A listener added and removed within the tick owns nothing, whether or
+      // not anything is held yet: re-arm (keeping what is held) rather than
+      // leave the socket unguarded or emit into no listeners, which throws.
+      // ssh2 never removes its listener, so this cannot re-arm once it owns.
+      if (socket.listenerCount("error") === 0) {
+        arm();
+        return;
+      }
+      if (unowned) {
+        socket.emit("error", unowned);
+      }
+    });
+  }
+  arm();
+}
+
 export class ProxySshFactory implements ContextAwareSshFactory {
   private proxyTimeoutMs: number;
   private jumpHostFactory?: ContextAwareSshFactory;
@@ -798,62 +858,106 @@ export class ProxySshFactory implements ContextAwareSshFactory {
     username?: string,
     password?: string
   ): Promise<net.Socket> {
+    // Strip CR/LF to prevent HTTP header injection
+    const safeHost = targetHost.replace(/[\r\n]/g, "");
+    let request = `CONNECT ${safeHost}:${targetPort} HTTP/1.1\r\nHost: ${safeHost}:${targetPort}\r\n`;
+    if (username) {
+      const safeUser = username.replace(/[\r\n]/g, "");
+      const credentials = Buffer.from(`${safeUser}:${password ?? ""}`).toString("base64");
+      request += `Proxy-Authorization: Basic ${credentials}\r\n`;
+    }
+    request += "\r\n";
+
     return new Promise((resolve, reject) => {
+      // One settlement, whichever event ends the handshake first. Each listener
+      // attached below registers its removal here, so failure and handoff
+      // detach exactly the same set. The connect callback needs no entry: it
+      // has fired before any response can arrive, and a destroyed socket never
+      // connects.
+      let settled = false;
+      const detachers: Array<() => void> = [];
+
       const socket = net.createConnection(proxyPort, proxyHost, () => {
-        // Strip CR/LF to prevent HTTP header injection
-        const safeHost = targetHost.replace(/[\r\n]/g, "");
-        let request = `CONNECT ${safeHost}:${targetPort} HTTP/1.1\r\nHost: ${safeHost}:${targetPort}\r\n`;
-        if (username) {
-          const safeUser = username.replace(/[\r\n]/g, "");
-          const credentials = Buffer.from(`${safeUser}:${password ?? ""}`).toString("base64");
-          request += `Proxy-Authorization: Basic ${credentials}\r\n`;
-        }
-        request += "\r\n";
         socket.write(request);
       });
 
-      socket.once("error", (error) => {
-        reject(new Error(`HTTP CONNECT proxy error: ${error.message}`));
-      });
-
-      let responseData = "";
-      const onData = (chunk: Buffer): void => {
-        responseData += chunk.toString();
-
-        if (responseData.length > MAX_HTTP_RESPONSE_SIZE) {
-          socket.destroy();
-          reject(new Error("HTTP CONNECT proxy response too large"));
-          return;
-        }
-
-        const headerEnd = responseData.indexOf("\r\n\r\n");
-        if (headerEnd === -1) {
-          return; // Headers not complete yet
-        }
-        socket.removeListener("data", onData);
+      const detachHandshake = (): void => {
         socket.setTimeout(0);
-
-        const statusLine = responseData.substring(0, responseData.indexOf("\r\n"));
-        const statusCode = parseInt(statusLine.split(" ")[1], 10);
-        if (statusCode === 200) {
-          // Push back any data that arrived after the HTTP headers (e.g., SSH banner)
-          const trailing = responseData.substring(headerEnd + 4);
-          if (trailing.length > 0) {
-            socket.unshift(Buffer.from(trailing));
-          }
-          resolve(socket);
-        } else {
-          socket.destroy();
-          reject(new Error(`HTTP CONNECT proxy returned status ${statusCode}: ${statusLine}`));
+        for (const detach of detachers.splice(0)) {
+          detach();
         }
       };
 
-      socket.on("data", onData);
-
-      socket.setTimeout(this.proxyTimeoutMs, () => {
+      const fail = (error: Error): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        detachHandshake();
         socket.destroy();
-        reject(new Error("HTTP CONNECT proxy handshake timed out"));
-      });
+        reject(error);
+      };
+
+      const handOff = (trailing: Buffer): void => {
+        settled = true;
+        // Stop flowing before removing the parser: otherwise unshifted bytes
+        // (or a later read) can be discarded before ssh2 takes over.
+        socket.pause();
+        detachHandshake();
+        if (trailing.length > 0) {
+          socket.unshift(trailing);
+        }
+        holdErrorsUntilOwned(socket);
+        resolve(socket);
+      };
+
+      let responseData = Buffer.alloc(0);
+      const onData = (chunk: Buffer): void => {
+        responseData = Buffer.concat([responseData, chunk]);
+
+        const headerEnd = responseData.indexOf("\r\n\r\n");
+        const headerSize = headerEnd === -1 ? responseData.length : headerEnd + 4;
+        if (headerSize > MAX_HTTP_RESPONSE_SIZE) {
+          fail(new Error("HTTP CONNECT proxy response too large"));
+          return;
+        }
+
+        if (headerEnd === -1) {
+          return; // Headers not complete yet
+        }
+
+        const statusLine = responseData.subarray(0, responseData.indexOf("\r\n")).toString("latin1");
+        const statusCode = parseInt(statusLine.split(" ")[1], 10);
+        if (statusCode !== 200) {
+          fail(new Error(`HTTP CONNECT proxy returned status ${statusCode}: ${statusLine}`));
+          return;
+        }
+        // Return the raw tunnel bytes, without a lossy text round trip.
+        handOff(responseData.subarray(headerEnd + 4));
+      };
+      // A proxy that hangs up before a complete header sends nothing more, and
+      // the idle timer cannot rescue it: a closed socket's timer is cleared. So
+      // without these the handshake, and the login waiting on it, never settles.
+      const onClosedEarly = (): void => {
+        fail(new Error("HTTP CONNECT proxy closed the connection before completing its response"));
+      };
+      const onError = (error: Error): void => {
+        fail(new Error(`HTTP CONNECT proxy error: ${error.message}`));
+      };
+      const onTimeout = (): void => {
+        fail(new Error("HTTP CONNECT proxy handshake timed out"));
+      };
+
+      socket.on("data", onData);
+      detachers.push(() => socket.removeListener("data", onData));
+      socket.on("end", onClosedEarly);
+      detachers.push(() => socket.removeListener("end", onClosedEarly));
+      socket.on("close", onClosedEarly);
+      detachers.push(() => socket.removeListener("close", onClosedEarly));
+      socket.on("error", onError);
+      detachers.push(() => socket.removeListener("error", onError));
+      socket.setTimeout(this.proxyTimeoutMs, onTimeout);
+      detachers.push(() => socket.removeListener("timeout", onTimeout));
     });
   }
 }
