@@ -1449,12 +1449,57 @@ describe("ProxySshFactory", () => {
       }
     });
 
-    // With a real ssh2 Client as the consumer, attached after an async delay
-    // like the key-file read in buildConnectConfig. ssh2 never sees end/close
-    // that fired before it attached, so only the hold can fail it before readyTimeout.
-    async function attachSsh2After(socket: NetSocket, delayMs: number) {
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-      const destroyedBeforeAttach = socket.destroyed;
+    it("keeps guarding errors when a listener is added and removed in one tick before anything is held", async () => {
+      const { proxySides } = await startProxy((proxySide) => proxySide.write(okHeader));
+      const uncaught = vi.fn();
+      process.on("uncaughtException", uncaught);
+      let consumerError: NodeJS.ErrnoException | undefined;
+      authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
+        const socket = (await opts!.sockFactory!()) as NetSocket;
+        const close = watchClose(socket);
+        // Nothing is held yet: the transient listener must not end the guard.
+        const transient = (): void => {};
+        socket.on("error", transient);
+        socket.removeListener("error", transient);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        proxySides[0].resetAndDestroy();
+        // net emits `error` before `close`, so the reset has gone unowned by now.
+        await close.wait();
+        consumerError = await settleWithin(new Promise<Error>((resolve) => socket.once("error", resolve)), 500).catch(() => undefined);
+        return makeFakeConnection();
+      });
+      const factory = await createFactory();
+
+      try {
+        await settleWithin(factory.connect(httpServer()));
+        expect(uncaught).not.toHaveBeenCalled();
+        expect(consumerError?.code).toBe("ECONNRESET");
+      } finally {
+        process.removeListener("uncaughtException", uncaught);
+      }
+    });
+
+    // Watches for the `close` event itself, which is what ssh2 must have missed
+    // for the hold to matter. Not `socket.closed` or `destroyed`: net sets both
+    // before it emits `close`, which waits for the handle to close, so a consumer
+    // attached in between still sees the close itself.
+    // Call it straight after handoff, before any await, so it cannot miss the event.
+    function watchClose(socket: NetSocket) {
+      let emitted = false;
+      const closed = new Promise<void>((resolve) => socket.once("close", () => {
+        emitted = true;
+        resolve();
+      }));
+      return { emitted: () => emitted, wait: () => settleWithin(closed) };
+    }
+
+    // With a real ssh2 Client as the consumer, attached once `ready` resolves —
+    // an async gap like the key-file read in buildConnectConfig. ssh2 never sees
+    // end/close that fired before it attached, so only the hold can fail it
+    // before readyTimeout.
+    async function attachSsh2After(socket: NetSocket, close: ReturnType<typeof watchClose>, ready: Promise<void>) {
+      await ready;
+      const closedBeforeAttach = close.emitted();
       const { Client } = await import("ssh2");
       const client = new Client();
       const errors: Error[] = [];
@@ -1462,7 +1507,7 @@ describe("ProxySshFactory", () => {
       const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
       const failed = new Promise<void>((resolve) => client.once("error", () => resolve()));
       client.connect({ sock: socket, username: "user", readyTimeout: 60_000 });
-      return { client, errors, closed, failed, destroyedBeforeAttach };
+      return { client, errors, closed, failed, closedBeforeAttach };
     }
 
     it.each([
@@ -1476,7 +1521,9 @@ describe("ProxySshFactory", () => {
       let outcome: Awaited<ReturnType<typeof attachSsh2After>> | undefined;
       authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
         const socket = (await opts!.sockFactory!()) as NetSocket;
-        outcome = await attachSsh2After(socket, 100);
+        // Attach only once the tunnel has closed, so the premise holds by construction.
+        const close = watchClose(socket);
+        outcome = await attachSsh2After(socket, close, close.wait());
         await settleWithin(outcome.failed, 1_000).catch(() => undefined);
         outcome.client.end();
         return makeFakeConnection();
@@ -1486,7 +1533,7 @@ describe("ProxySshFactory", () => {
       await settleWithin(factory.connect(httpServer()), 3_000);
 
       // The premise: the tunnel really was gone before ssh2 attached.
-      expect(outcome?.destroyedBeforeAttach).toBe(true);
+      expect(outcome?.closedBeforeAttach).toBe(true);
       expect(outcome?.errors.map((error) => error.message)).toEqual(["The proxy closed the tunnel before SSH started"]);
     });
 
@@ -1496,7 +1543,7 @@ describe("ProxySshFactory", () => {
       let outcome: Awaited<ReturnType<typeof attachSsh2After>> | undefined;
       authFactory.connect = vi.fn(async (_server: ServerConfig, opts?: { sockFactory?: () => Promise<unknown> }) => {
         const socket = (await opts!.sockFactory!()) as NetSocket;
-        outcome = await attachSsh2After(socket, 100);
+        outcome = await attachSsh2After(socket, watchClose(socket), new Promise<void>((resolve) => setTimeout(resolve, 100)));
         await settleWithin(outcome.closed, 1_000);
         return makeFakeConnection();
       });
@@ -1506,7 +1553,7 @@ describe("ProxySshFactory", () => {
 
       // The buffered banner kept the paused socket open; ssh2 read it and then the
       // FIN itself, so the hold must not add its own "closed" report.
-      expect(outcome?.destroyedBeforeAttach).toBe(false);
+      expect(outcome?.closedBeforeAttach).toBe(false);
       expect(outcome?.errors.map((error) => error.message)).not.toContain("The proxy closed the tunnel before SSH started");
     });
   });
