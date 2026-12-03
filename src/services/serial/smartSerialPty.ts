@@ -121,11 +121,12 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
    * multibyte character routinely straddles two `portData` notifications;
    * decoding each Buffer on its own renders both halves as U+FFFD. The sidecar
    * forwards raw bytes (base64 per read), so this is the first point that sees
-   * text. Ended (which also clears it) when the port is lost or the session
-   * stops, and replaced at every attach: bytes held from one device must never
-   * prefix the next device's (or the same device's next) first output, and the
-   * replacement makes that hold at the attach itself instead of depending on
-   * every path off a port remembering to end the decoder.
+   * text. Ended (which also clears it) when the port is lost or the extension
+   * shuts down (enterStopped only runs while no port is attached, so it has
+   * nothing to end), and replaced at every attach: bytes held from one device
+   * must never prefix the next device's (or the same device's next) first
+   * output, and the replacement makes that hold at the attach itself instead
+   * of depending on every path off a port remembering to end the decoder.
    */
   private outputDecoder = new StringDecoder("utf8");
   private readonly unsubscribeData: () => void;
@@ -329,13 +330,16 @@ export class SmartSerialPty implements vscode.Pseudoterminal, vscode.Disposable,
       return;
     }
     this.stopped = true;
+    // `stopped` before the tail: the port is still open here, and the flag is
+    // what keeps an observer reacting to the tail from writing to it
+    // (writeProgrammatic and handleInput check it). The tail goes out before the
+    // input-state change, whose listeners may close the terminal synchronously,
+    // and before the interval-macro pause, as in handleTransportDisconnect.
+    this.flushOutputDecoder();
     this.connectionEpoch++;
     this.fireInputState();
     if (this.disposed) return;
     this.stopPolling();
-    // Before the pause: see handleTransportDisconnect. `stopped` already keeps
-    // an observer reacting to the tail from writing (writeProgrammatic checks it).
-    this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
     // Extension deactivate reaches the PTYs here — force the buffered

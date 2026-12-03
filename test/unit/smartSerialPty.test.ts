@@ -1421,6 +1421,7 @@ describe("SmartSerialPty", () => {
           events.push("banner");
         }
       });
+      pty.onDidChangeInputState((state) => events.push(`state ${state.status}`));
       const transcriptText = (): string => transcript.write.mock.calls.map(([text]) => text).join("");
       const loggedText = (): string =>
         logger.logOutput.mock.calls
@@ -1505,7 +1506,7 @@ describe("SmartSerialPty", () => {
       });
     }
 
-    it("when the port is lost mid-character, one U+FFFD reaches observers before the macro pause and the highlighter and transcript before both flush, ahead of the banner", async () => {
+    it("when the port is lost mid-character, one U+FFFD reaches observers before the macro pause and the highlighter and transcript before both flush, ahead of the waiting state and the banner", async () => {
       const s = setup({ makeHighlighter: bufferingHighlighter });
       s.pty.open();
       await flushAsync();
@@ -1524,6 +1525,7 @@ describe("SmartSerialPty", () => {
         "highlighter.flush",
         "render U+FFFD",
         "transcript.flush",
+        "state waiting",
         // writeBanner flushes the (now empty) highlighter before every banner.
         "highlighter.flush",
         "banner"
@@ -1534,26 +1536,32 @@ describe("SmartSerialPty", () => {
       s.pty.dispose();
     });
 
-    it("an observer reacting to the disconnect tail cannot write into the lost port", async () => {
-      const reacted: string[] = [];
-      const s = setup({
-        onOutput: (text, pty) => {
-          // What a prompt-matching script does on seeing output.
-          if (text.includes(REPLACEMENT)) {
-            reacted.push(text);
-            pty.writeProgrammatic("reply\r");
+    it("an observer reacting to the tail cannot write to the port, on disconnect and on shutdown (where the port is still open)", async () => {
+      for (const teardown of ["disconnect", "shutdown"] as const) {
+        const reacted: string[] = [];
+        const s = setup({
+          onOutput: (text, pty) => {
+            // What a prompt-matching script does on seeing output.
+            if (text.includes(REPLACEMENT)) {
+              reacted.push(text);
+              pty.writeProgrammatic("reply\r");
+            }
           }
+        });
+        s.pty.open();
+        await flushAsync();
+
+        s.emitBytes("session-1", Buffer.from("é", "utf8").subarray(0, 1));
+        if (teardown === "disconnect") {
+          s.emitDisconnect("session-1", "Port closed");
+        } else {
+          s.pty.markShuttingDown("bye");
         }
-      });
-      s.pty.open();
-      await flushAsync();
 
-      s.emitBytes("session-1", Buffer.from("é", "utf8").subarray(0, 1));
-      s.emitDisconnect("session-1", "Port closed");
-
-      expect(reacted).toEqual([REPLACEMENT]);
-      expect(s.transport.writePort).not.toHaveBeenCalled();
-      s.pty.dispose();
+        expect(reacted, teardown).toEqual([REPLACEMENT]);
+        expect(s.transport.writePort, teardown).not.toHaveBeenCalled();
+        s.pty.dispose();
+      }
     });
 
     it("a reattached port starts with a clean decoder: a held partial from the lost port neither completes nor prefixes its output", async () => {
@@ -1616,7 +1624,7 @@ describe("SmartSerialPty", () => {
       s.pty.dispose();
     });
 
-    it("on shutdown, the held tail goes out before the macro pause, the transcript flush and the shutdown banner", async () => {
+    it("on shutdown, the held tail goes out before the input-state change, the macro pause, the transcript flush and the shutdown banner", async () => {
       const s = setup();
       s.pty.open();
       await flushAsync();
@@ -1631,6 +1639,7 @@ describe("SmartSerialPty", () => {
         'transcript.write "\ufffd"',
         'output "\ufffd"',
         "render U+FFFD",
+        "state stopped",
         "pause",
         "transcript.flush",
         "banner"

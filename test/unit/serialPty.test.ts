@@ -920,6 +920,7 @@ describe("SerialPty", () => {
         if (text.includes(REPLACEMENT)) events.push("render U+FFFD");
         if (text.includes("Port disconnected.") || text.includes("[Nexus Serial] bye")) events.push("banner");
       });
+      pty.onDidChangeInputState((state) => events.push(`state ${state.status}`));
       const transcriptText = (): string => transcript.write.mock.calls.map(([text]) => text).join("");
       const loggedText = (): string =>
         logger.logOutput.mock.calls.map(([line]) => JSON.parse(String(line).slice("serial stdout ".length)) as string).join("");
@@ -1019,7 +1020,7 @@ describe("SerialPty", () => {
       s.pty.dispose();
     });
 
-    it("on disconnect, a truncated character becomes one U+FFFD that reaches observers before the macro pause and the highlighter and transcript before both flush, ahead of the banner", async () => {
+    it("on disconnect, a truncated character becomes one U+FFFD that reaches observers before the macro pause and the input-state change, and the highlighter and transcript before both flush, ahead of the banner", async () => {
       const s = setup({ makeHighlighter: bufferingHighlighter });
       s.pty.open();
       await flushAsync();
@@ -1035,6 +1036,7 @@ describe("SerialPty", () => {
         'transcript.write "\ufffd"',
         'output "\ufffd"',
         "pause",
+        "state disconnected",
         "highlighter.flush",
         "render U+FFFD",
         "transcript.flush",
@@ -1046,29 +1048,92 @@ describe("SerialPty", () => {
       s.pty.dispose();
     });
 
-    it("an observer reacting to the disconnect tail cannot write into the lost port", async () => {
-      const reacted: string[] = [];
-      const s = setup({
-        onOutput: (text, pty) => {
-          // What a prompt-matching script does on seeing output.
-          if (text.includes(REPLACEMENT)) {
-            reacted.push(text);
-            pty.writeProgrammatic("reply\r");
+    it("an observer reacting to the tail cannot write to the port, on disconnect and on shutdown (where the port is still open)", async () => {
+      for (const teardown of ["disconnect", "shutdown"] as const) {
+        const reacted: string[] = [];
+        const s = setup({
+          onOutput: (text, pty) => {
+            // What a prompt-matching script does on seeing output.
+            if (text.includes(REPLACEMENT)) {
+              reacted.push(text);
+              pty.writeProgrammatic("reply\r");
+            }
           }
+        });
+        s.pty.open();
+        await flushAsync();
+
+        s.emitBytes("session-1", Buffer.from("é", "utf8").subarray(0, 1));
+        if (teardown === "disconnect") {
+          s.emitDisconnect("session-1", "Port closed");
+        } else {
+          s.pty.markShuttingDown("bye");
         }
-      });
+
+        expect(reacted, teardown).toEqual([REPLACEMENT]);
+        expect(s.writePort, teardown).not.toHaveBeenCalled();
+        s.pty.dispose();
+      }
+    });
+
+    /**
+     * serialCommands delivers an auto-trigger macro as handleInput(text, "macro")
+     * from MacroAutoTrigger's setTimeout(0), i.e. after the output it matched.
+     * In a disconnected Standard tab a key press closes the tab; a macro must not
+     * count as one.
+     */
+    function autoTriggerOn(pattern: RegExp, fired: string[]) {
+      return (text: string, pty: SerialPty): void => {
+        if (!pattern.test(text)) return;
+        setTimeout(() => {
+          fired.push(text);
+          pty.handleInput("reply\r", "macro");
+        }, 0);
+      };
+    }
+
+    it("an auto-trigger macro matching the U+FFFD tail of a lost port is dropped: the tab stays open until a real key press", async () => {
+      const fired: string[] = [];
+      const s = setup({ onOutput: autoTriggerOn(/[^\x00-\x7f]/, fired) });
+      const closed = vi.fn();
+      s.pty.onDidClose(closed);
       s.pty.open();
       await flushAsync();
 
-      s.emitBytes("session-1", Buffer.from("é", "utf8").subarray(0, 1));
+      // Two bytes of "€", then the port is lost.
+      s.emitBytes("session-1", Buffer.from("€", "utf8").subarray(0, 2));
       s.emitDisconnect("session-1", "Port closed");
+      await new Promise((resolve) => setTimeout(resolve, 5));
 
-      expect(reacted).toEqual([REPLACEMENT]);
+      expect(fired).toEqual([REPLACEMENT]);
+      expect(closed).not.toHaveBeenCalled();
+      expect(s.closePort).not.toHaveBeenCalled();
       expect(s.writePort).not.toHaveBeenCalled();
-      s.pty.dispose();
+      expect(s.pty.getInputState().status).toBe("disconnected");
+
+      s.pty.handleInput("x");
+      expect(closed).toHaveBeenCalledTimes(1);
     });
 
-    it("on shutdown, the held tail goes out before the macro pause, the transcript flush and the shutdown banner", async () => {
+    it("an auto-trigger macro for a prompt that arrived in the same tick as the disconnect is dropped, not taken as a key press", async () => {
+      const fired: string[] = [];
+      const s = setup({ onOutput: autoTriggerOn(/Password:/, fired) });
+      const closed = vi.fn();
+      s.pty.onDidClose(closed);
+      s.pty.open();
+      await flushAsync();
+
+      s.emitData("session-1", "Password: ");
+      s.emitDisconnect("session-1", "Port closed");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+
+      expect(fired).toEqual(["Password: "]);
+      expect(closed).not.toHaveBeenCalled();
+      expect(s.writePort).not.toHaveBeenCalled();
+      expect(s.pty.getInputState().status).toBe("disconnected");
+    });
+
+    it("on shutdown, the held tail goes out before the input-state change, the macro pause, the transcript flush and the shutdown banner", async () => {
       const s = setup();
       s.pty.open();
       await flushAsync();
@@ -1083,6 +1148,7 @@ describe("SerialPty", () => {
         'transcript.write "\ufffd"',
         'output "\ufffd"',
         "render U+FFFD",
+        "state stopped",
         "pause",
         "transcript.flush",
         "banner"

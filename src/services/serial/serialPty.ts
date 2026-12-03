@@ -197,8 +197,12 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
       return;
     }
     if (this.failed || this.disconnected) {
-      // Reports the terminal generates itself (focus, mouse) are not a key press.
-      if (isTerminalGeneratedReport(data)) {
+      // Only a real key press closes the tab. An auto-trigger macro is not one:
+      // it fires on a timer after the output it matched, which can be the port's
+      // last output, the U+FFFD of a character the port died in, or a prompt
+      // that arrived in the same tick as the disconnect. Reports the terminal
+      // generates itself (focus, mouse) are not a key press either.
+      if (source !== "terminal" || isTerminalGeneratedReport(data)) {
         return;
       }
       this.dispose();
@@ -223,12 +227,15 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
       return;
     }
     this.shuttingDown = true;
+    // As in handleDisconnect: `disconnected` before the tail, which goes out
+    // before the input-state change and the interval-macro pause. The port is
+    // still open here, so the flag is what keeps an observer reacting to the
+    // tail from writing to it.
+    this.disconnected = true;
+    this.flushOutputDecoder();
     this.connectionEpoch++;
     this.fireInputState();
     if (this.disposed) return;
-    this.disconnected = true;
-    // Before the pause: see handleDisconnect.
-    this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
     // Extension deactivate reaches the PTYs here — force the buffered
@@ -299,10 +306,12 @@ export class SerialPty implements vscode.Pseudoterminal, vscode.Disposable, Seri
       return;
     }
     // `disconnected` first, so an observer reacting to the decoder tail cannot
-    // write into the lost port (writeProgrammatic checks it). The tail is the
-    // port's last output, so it goes out before the interval-macro pause (no
-    // output reaches observers after they are paused) and before the input
-    // state change, whose listeners may close the terminal synchronously.
+    // write into the lost port: writeProgrammatic checks it, and an auto-trigger
+    // macro (handleInput with source "macro") is dropped rather than taken as
+    // the key press that closes the tab. The tail is the port's last output, so
+    // it goes out before the interval-macro pause (no output reaches observers
+    // after they are paused) and before the input state change, whose
+    // listeners may close the terminal synchronously.
     this.disconnected = true;
     this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
