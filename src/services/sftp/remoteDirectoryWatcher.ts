@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import type { SshConnection } from "../ssh/contracts";
 import { shellEscape } from "../../utils/shellEscape";
 
@@ -222,9 +223,16 @@ export class RemoteDirectoryWatcher {
         return;
       }
       this.inotifyStream = stream as unknown as NodeJS.ReadableStream;
+      // Channel data boundaries ignore character boundaries, so a non-ASCII
+      // directory name split across two chunks would decode to U+FFFD and
+      // queue a path that does not exist (the real one never refreshes). One
+      // decoder per exec channel: a restart gets a fresh one, so bytes held
+      // from a closed channel are discarded with its partial line rather than
+      // prefixing the next channel's first path.
+      const decoder = new StringDecoder("utf8");
 
       stream.on("data", (chunk: Buffer | string) => {
-        const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        const text = decoder.write(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
         this.inotifyBuffer += text;
 
         const lines = this.inotifyBuffer.split("\n");
