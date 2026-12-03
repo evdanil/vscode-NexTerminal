@@ -343,6 +343,13 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
       this.failBeforeReady(`Local Shell sidecar exited before startup completed. Exit code: ${code ?? "unknown"}.`);
       return;
     }
+    // Early or not is decided by when the exit frame arrives, which can lag
+    // the shell's actual exit by the sidecar's output drain wait: about 200 ms
+    // on every Windows exit, about 1 s while a background process keeps
+    // writing to the PTY, at most 5 s if this side stops reading the sidecar
+    // (EXIT_OUTPUT_DRAIN in native/local-pty/src/main.rs). A shell that dies
+    // just inside the EARLY_TERMINATION_WINDOW_MS window can therefore be
+    // treated as a normal exit.
     if (this.startupWindowActive) {
       this.failEarlyAfterReady(code);
       return;
@@ -443,9 +450,12 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
    * one U+FFFD where it happened rather than losing it without a trace.
    *
    * `end()` also empties the decoder, which is kept rather than discarded:
-   * the sidecar's PTY reader and its exit watcher are separate threads, so the
-   * shell's last output can arrive after the exit frame, and a tab kept open
-   * after an early exit still shows it. Idempotent.
+   * output can still arrive after the exit frame, and a tab kept open after an
+   * early exit still shows it. The sidecar holds `exit` back until its PTY
+   * reader reaches EOF, but only for a bounded wait (EXIT_OUTPUT_DRAIN in
+   * native/local-pty/src/main.rs): a background process holding the PTY open,
+   * or on Windows a pseudoconsole that reports EOF only once it is closed, ends
+   * the wait on its timeout, and output after that follows `exit`. Idempotent.
    */
   private flushOutputDecoder(): void {
     const tail = this.outputDecoder?.end() ?? "";
