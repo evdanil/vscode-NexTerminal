@@ -201,14 +201,15 @@ function startEchoTarget(): Promise<{ port: number; sockets: net.Socket[] }> {
  * it rest 5 ms after every chunk: a destination far slower than the tunnel,
  * that still keeps taking data.
  */
-async function startSinkTarget(options: { slow?: boolean } = {}): Promise<{ port: number; sockets: net.Socket[]; received: () => number }> {
+/** A target that takes everything; `restMs` after each chunk makes it slow but steady. */
+async function startSinkTarget(options: { restMs?: number } = {}): Promise<{ port: number; sockets: net.Socket[]; received: () => number }> {
   let received = 0;
   const target = await listenTarget((socket) => {
     socket.on("data", (chunk: Buffer) => {
       received += chunk.length;
-      if (options.slow) {
+      if (options.restMs !== undefined) {
         socket.pause();
-        setTimeout(() => socket.resume(), 5);
+        setTimeout(() => socket.resume(), options.restMs);
       }
     });
   }, true);
@@ -242,7 +243,7 @@ async function startTunnel(
   tunnelType: "local" | "dynamic" | "reverse",
   connectionMode: "shared" | "isolated",
   ports: { local: number; remote: number },
-  options: { closeLingerMs?: number; closeAnswerTimeoutMs?: number; server?: SshServerHandle; leased?: boolean } = {}
+  options: { closeLingerMs?: number; channelQuietMs?: number; server?: SshServerHandle; leased?: boolean } = {}
 ): Promise<{ manager: TunnelManager; ssh: SshServerHandle; tunnelId: string }> {
   const ssh = options.server ?? await startSshServer();
   const server: ServerConfig = {
@@ -266,7 +267,7 @@ async function startTunnel(
   });
   const manager = new TunnelManager(factory, factory, undefined, undefined, {
     closeLingerMs: options.closeLingerMs,
-    closeAnswerTimeoutMs: options.closeAnswerTimeoutMs
+    channelQuietMs: options.channelQuietMs
   });
   const tunnel = await manager.start(profile, server, { connectionMode });
   cleanups.push(() => manager.stopAll());
@@ -481,28 +482,36 @@ describe("TunnelManager paired teardown over a real SSH connection", () => {
     expect(await waitFor(() => received === 3.5 * MiB)).toBe(true);
   });
 
-  it("keeps writing a clean upload past the linger while the channel makes progress", async () => {
-    // A channel the server lets write one chunk every 50 ms, holding the rest
-    // (an ssh2 channel's progress is the window the server grants). Its
-    // high-water mark lets the tunnel read the whole upload and the client's
-    // FIN, so the client's socket closes long before the channel is done.
+  it("keeps writing a clean upload while the server grants window, though only in steps longer than the linger", async () => {
+    // A channel whose writes complete only when the server grants window:
+    // every 300 ms, everything waiting at once — as servers that grant in
+    // large steps do. Its high-water mark lets the tunnel read the whole
+    // upload and the client's FIN, so the client's socket closes long before
+    // the channel is done.
     let written = 0;
     let channel: Duplex | undefined;
+    const waiting: Array<() => void> = [];
+    const grants = setInterval(() => {
+      for (const grant of waiting.splice(0)) grant();
+    }, 300);
+    cleanups.push(() => clearInterval(grants));
+    const writeOut = (bytes: number, callback: () => void): void => {
+      waiting.push(() => {
+        if (!channel?.destroyed) written += bytes;
+        callback();
+      });
+    };
     const manager = new TunnelManager(fakeFactory(() => {
       channel = new Duplex({
         writableHighWaterMark: 8 * MiB,
         read() {},
-        write: (chunk: Buffer, _encoding, callback) => {
-          setTimeout(() => {
-            if (!channel?.destroyed) written += chunk.length;
-            callback();
-          }, 50);
-        }
+        write: (chunk: Buffer, _encoding, callback) => writeOut(chunk.length, callback),
+        writev: (chunks, callback) => writeOut(chunks.reduce((sum, { chunk }) => sum + (chunk as Buffer).length, 0), callback)
       });
       return channel;
     }), fakeFactory(() => {
       throw new Error("not used");
-    }), undefined, undefined, { closeLingerMs: 150 });
+    }), undefined, undefined, { closeLingerMs: 100, channelQuietMs: 1_000 });
     const localPort = await freePort();
     await manager.start(fakeProfile(localPort), fakeServer(), { connectionMode: "shared" });
     cleanups.push(() => manager.stopAll());
@@ -511,12 +520,28 @@ describe("TunnelManager paired teardown over a real SSH connection", () => {
     client.end(Buffer.alloc(MiB, 0x65));
     expect(await waitFor(() => client.destroyed)).toBe(true);
 
-    // The bound used to run from the client's socket closing, whatever the
-    // channel was still writing: the rest was dropped, and the target saw a
-    // clean end.
+    // The channel used to be held to the client's linger, and to a deadline
+    // before that: what the server had not yet granted window for was
+    // dropped, and the target saw a clean end.
     expect(await waitFor(() => written === MiB, 10_000)).toBe(true);
     expect(await waitFor(() => channel?.destroyed === true)).toBe(true);
   });
+
+  it("keeps writing a clean upload to a slow but steady target, though window comes a step at a time", async () => {
+    // The target takes about 2 MB/s. The ssh2 server grants window a step
+    // at a time, once the target has taken it, so the channel's progress
+    // arrives in gaps well past the client's linger. The upload is more
+    // than the server and the loopback buffers absorb, so the channel is
+    // still waiting for window when the client's socket closes.
+    const target = await startSinkTarget({ restMs: 30 });
+    const localPort = await freePort();
+    await startTunnel("local", "shared", { local: localPort, remote: target.port }, { closeLingerMs: 300 });
+    const client = await connectClient(localPort);
+
+    client.end(Buffer.alloc(10 * MiB, 0x65));
+
+    expect(await waitFor(() => target.received() === 10 * MiB, 20_000)).toBe(true);
+  }, 30_000);
 
   it("keeps sending a slow client the rest past the linger while it makes progress", async () => {
     const target = await startSinkTarget();
@@ -543,10 +568,10 @@ describe("TunnelManager paired teardown over a real SSH connection", () => {
     expect(received).toBe(4 * MiB);
   }, 30_000);
 
-  it("still closes a channel that can write nothing more once the linger runs out", async () => {
+  it("still closes a channel that can write nothing more once its bound runs out", async () => {
     const ssh = await startSshServer({ forward: false });
     const localPort = await freePort();
-    await startTunnel("local", "shared", { local: localPort, remote: 9 }, { server: ssh, closeLingerMs: 300 });
+    await startTunnel("local", "shared", { local: localPort, remote: 9 }, { server: ssh, channelQuietMs: 300 });
     const client = await connectClient(localPort);
     // The server takes a little over 3 MiB and then never grants more window.
     client.end(Buffer.alloc(3.5 * MiB, 0x67));
@@ -588,7 +613,7 @@ describe("TunnelManager paired teardown over a real SSH connection", () => {
   });
 
   it("waits for the server to answer the channel's CLOSE before disposing an isolated connection", async () => {
-    const target = await startSinkTarget({ slow: true });
+    const target = await startSinkTarget({ restMs: 5 });
     const localPort = await freePort();
     await startTunnel("local", "isolated", { local: localPort, remote: target.port });
     const client = await connectClient(localPort);
@@ -604,7 +629,7 @@ describe("TunnelManager paired teardown over a real SSH connection", () => {
   it("disposes an isolated connection whose server never answers the channel's CLOSE once the bound runs out", async () => {
     const ssh = await startSshServer({ forward: false, answerClose: false });
     const localPort = await freePort();
-    await startTunnel("local", "isolated", { local: localPort, remote: 9 }, { server: ssh, closeAnswerTimeoutMs: 300 });
+    await startTunnel("local", "isolated", { local: localPort, remote: 9 }, { server: ssh, channelQuietMs: 300 });
     const client = await connectClient(localPort);
     client.end("bye");
     expect(await waitFor(() => closedByClient(ssh.channels[0]))).toBe(true);
