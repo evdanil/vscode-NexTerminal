@@ -12,7 +12,7 @@ import { normalizeBoundedNumber } from "../../utils/helpers";
 import { isFatalToSshConnection } from "../ssh/channelErrors";
 import type { SshConnection, SshFactory } from "../ssh/contracts";
 import { getSshNetworkRoute, networkRouteIdentity, networkRoutesOverlap, type NetworkRouteIdentity } from "../ssh/sshNetworkRoute";
-import { DEFAULT_CLOSE_LINGER_MS, joinStreams, type JoinedStreams } from "./joinStreams";
+import { DEFAULT_CLOSE_ANSWER_TIMEOUT_MS, DEFAULT_CLOSE_LINGER_MS, joinStreams, type JoinedStreams } from "./joinStreams";
 import { handleSocks5Handshake, sendSocks5Failure, sendSocks5Success, Socks5HandshakeAbortedError } from "./socks5";
 
 export type TunnelEvent =
@@ -177,10 +177,12 @@ interface TunnelClient {
    */
   release(): void;
   /**
-   * The client is joined to its channel: from now on the pair, not the
-   * socket, says when it is done. A socket can close cleanly while its
-   * channel is still writing out the client's last bytes, and disposing an
-   * isolated connection then would cut them off.
+   * The client is joined to its channel: from now on the channel, not the
+   * socket, says when the client's connection can go. A socket can close
+   * cleanly while its channel is still writing out the client's last bytes,
+   * and disposing an isolated connection then would cut them off; and once
+   * the channel is done, the socket still draining to the client no longer
+   * needs it.
    */
   joined(): void;
 }
@@ -260,6 +262,7 @@ export class TunnelManager {
   private trafficTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private socks5HandshakeTimeoutMs: number;
   private readonly closeLingerMs: number;
+  private readonly closeAnswerTimeoutMs: number;
 
   public constructor(
     // The pool, in production: `retire` takes the transport a lease rides out
@@ -268,9 +271,10 @@ export class TunnelManager {
     private readonly isolatedFactory: SshFactory,
     socks5HandshakeTimeoutMs: number = 10_000,
     private readonly serverLookup?: (id: string) => ServerConfig | undefined,
-    options: { closeLingerMs?: number } = {}
+    options: { closeLingerMs?: number; closeAnswerTimeoutMs?: number } = {}
   ) {
     this.closeLingerMs = options.closeLingerMs ?? DEFAULT_CLOSE_LINGER_MS;
+    this.closeAnswerTimeoutMs = options.closeAnswerTimeoutMs ?? DEFAULT_CLOSE_ANSWER_TIMEOUT_MS;
     this.socks5HandshakeTimeoutMs = normalizeSocks5HandshakeTimeoutMs(socks5HandshakeTimeoutMs);
   }
 
@@ -1132,16 +1136,21 @@ export class TunnelManager {
 
   // ---------- Shared helpers ----------
 
-  /** Joins a tunnel socket to its channel, counting what crosses: socket→channel is "out", channel→socket "in". */
+  /**
+   * Joins a tunnel socket to its channel, counting what crosses:
+   * socket→channel is "out", channel→socket "in". `onChannelDone` runs once
+   * the channel is finished with (see `joinStreams`).
+   */
   private joinClient(
     runtime: ActiveTunnelRuntime,
     activeTunnelId: string,
     socket: net.Socket,
     channel: Duplex,
-    onSettled?: () => void
+    onChannelDone?: () => void
   ): void {
     const pair = joinStreams(socket, channel, {
       lingerMs: this.closeLingerMs,
+      closeAnswerTimeoutMs: this.closeAnswerTimeoutMs,
       onSocketData: (bytes) => {
         runtime.active.bytesOut += bytes;
         this.scheduleTrafficEmit(activeTunnelId, runtime);
@@ -1150,9 +1159,9 @@ export class TunnelManager {
         runtime.active.bytesIn += bytes;
         this.scheduleTrafficEmit(activeTunnelId, runtime);
       },
+      onChannelDone,
       onSettled: () => {
         runtime.pairs.delete(pair);
-        onSettled?.();
       }
     });
     runtime.pairs.add(pair);

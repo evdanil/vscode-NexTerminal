@@ -43,6 +43,8 @@ interface ChannelRecord {
   channel: ServerChannel;
   /** The server's own connection to the target, for direct-tcpip channels it forwards. */
   upstream?: net.Socket;
+  /** Whether the SSH connection carrying this channel has closed. */
+  peerClosed(): boolean;
 }
 
 /**
@@ -51,7 +53,11 @@ interface ChannelRecord {
  * waits for an 'end' that a channel nobody reads never emits.
  */
 function closedByClient(record: ChannelRecord | undefined): boolean {
-  return (record?.channel as unknown as { incoming: { state: string } } | undefined)?.incoming.state === "closed";
+  return record !== undefined && incomingState(record.channel) === "closed";
+}
+
+function incomingState(channel: ServerChannel): string {
+  return (channel as unknown as { incoming: { state: string } }).incoming.state;
 }
 
 interface SshServerHandle {
@@ -66,15 +72,47 @@ interface SshServerHandle {
  * A real ssh2 server that grants one remote forward and forwards direct-tcpip
  * channels to their target — or, with `forward: false`, accepts them and
  * never reads them, so the client runs out of window after a little over 3 MiB.
+ *
+ * It answers a client's CLOSE the way OpenSSH's sshd does rather than the
+ * way ssh2 does (at once): only after what the channel carried has been
+ * written on to the target. And when a client disconnects, it drops what it
+ * has not yet written to the target, as sshd may when it exits.
+ * `answerClose: false` never answers a client's CLOSE at all.
  */
-async function startSshServer(options: { forward?: boolean } = {}): Promise<SshServerHandle> {
+async function startSshServer(options: { forward?: boolean; answerClose?: boolean } = {}): Promise<SshServerHandle> {
   const peers = new Set<Connection>();
   const channels: ChannelRecord[] = [];
-  let forward: { peer: Connection; bindAddr: string; bindPort: number } | undefined;
+  let forward: { peer: Connection; bindAddr: string; bindPort: number; peerClosed: () => boolean } | undefined;
   const server = new Server({ hostKeys: [hostKey] }, (peer) => {
+    let peerClosed = false;
     peers.add(peer);
     peer.on("error", () => undefined);
-    peer.on("close", () => peers.delete(peer));
+    peer.on("close", () => {
+      peerClosed = true;
+      peers.delete(peer);
+      for (const record of channels) {
+        if (record.peerClosed()) record.upstream?.destroy();
+      }
+    });
+    // ssh2 calls close() on a channel when the client's CLOSE arrives, with
+    // the channel's incoming side already marked closed; a close() of the
+    // server's own (a test's, or ssh2's after channel.end()) finds it open.
+    const answerLikeSshd = (channel: ServerChannel, upstream?: net.Socket): void => {
+      const sendClose = channel.close.bind(channel);
+      channel.close = () => {
+        if (incomingState(channel) !== "closed" || !peers.has(peer)) {
+          sendClose();
+        } else if (options.answerClose === false) {
+          // Never answered.
+        } else if (!upstream || upstream.destroyed || upstream.writableFinished) {
+          sendClose();
+        } else {
+          upstream.once("finish", () => sendClose());
+          upstream.once("close", () => sendClose());
+        }
+        return channel;
+      };
+    };
     peer.on("authentication", (ctx) => {
       if (ctx.method === "password" && ctx.password === "pw") ctx.accept();
       else ctx.reject(["password"]);
@@ -83,12 +121,14 @@ async function startSshServer(options: { forward?: boolean } = {}): Promise<SshS
       const channel = accept();
       channel.on("error", () => undefined);
       if (options.forward === false) {
-        channels.push({ channel });
+        answerLikeSshd(channel);
+        channels.push({ channel, peerClosed: () => peerClosed });
         return;
       }
       const upstream = net.connect(request.destPort, request.destIP);
       upstream.on("error", () => undefined);
-      channels.push({ channel, upstream });
+      answerLikeSshd(channel, upstream);
+      channels.push({ channel, upstream, peerClosed: () => peerClosed });
       // Like sshd: a closed channel aborts the target connection unless the
       // client ended it first, in which case it finishes delivering.
       channel.on("close", () => {
@@ -102,7 +142,7 @@ async function startSshServer(options: { forward?: boolean } = {}): Promise<SshS
         return;
       }
       const request = info as { bindAddr: string; bindPort: number };
-      forward = { peer, bindAddr: request.bindAddr, bindPort: request.bindPort };
+      forward = { peer, bindAddr: request.bindAddr, bindPort: request.bindPort, peerClosed: () => peerClosed };
       accept(request.bindPort);
     });
   });
@@ -127,7 +167,7 @@ async function startSshServer(options: { forward?: boolean } = {}): Promise<SshS
           return;
         }
         channel.on("error", () => undefined);
-        const record: ChannelRecord = { channel };
+        const record: ChannelRecord = { channel, peerClosed: forward!.peerClosed };
         channels.push(record);
         resolve(record);
       });
@@ -156,12 +196,20 @@ function startEchoTarget(): Promise<{ port: number; sockets: net.Socket[] }> {
   return listenTarget((socket) => socket.on("data", (chunk) => socket.write(chunk)));
 }
 
-/** Reads and counts, never writes, and never ends its own side. */
-async function startSinkTarget(): Promise<{ port: number; sockets: net.Socket[]; received: () => number }> {
+/**
+ * Reads and counts, never writes, and never ends its own side. `slow` makes
+ * it rest 5 ms after every chunk: a destination far slower than the tunnel,
+ * that still keeps taking data.
+ */
+async function startSinkTarget(options: { slow?: boolean } = {}): Promise<{ port: number; sockets: net.Socket[]; received: () => number }> {
   let received = 0;
   const target = await listenTarget((socket) => {
     socket.on("data", (chunk: Buffer) => {
       received += chunk.length;
+      if (options.slow) {
+        socket.pause();
+        setTimeout(() => socket.resume(), 5);
+      }
     });
   }, true);
   return { ...target, received: () => received };
@@ -194,7 +242,7 @@ async function startTunnel(
   tunnelType: "local" | "dynamic" | "reverse",
   connectionMode: "shared" | "isolated",
   ports: { local: number; remote: number },
-  options: { closeLingerMs?: number; server?: SshServerHandle; leased?: boolean } = {}
+  options: { closeLingerMs?: number; closeAnswerTimeoutMs?: number; server?: SshServerHandle; leased?: boolean } = {}
 ): Promise<{ manager: TunnelManager; ssh: SshServerHandle; tunnelId: string }> {
   const ssh = options.server ?? await startSshServer();
   const server: ServerConfig = {
@@ -216,10 +264,19 @@ async function startTunnel(
   cleanups.push(() => {
     for (const transport of transports) transport.dispose();
   });
-  const manager = new TunnelManager(factory, factory, undefined, undefined, { closeLingerMs: options.closeLingerMs });
+  const manager = new TunnelManager(factory, factory, undefined, undefined, {
+    closeLingerMs: options.closeLingerMs,
+    closeAnswerTimeoutMs: options.closeAnswerTimeoutMs
+  });
   const tunnel = await manager.start(profile, server, { connectionMode });
   cleanups.push(() => manager.stopAll());
   return { manager, ssh, tunnelId: tunnel.id };
+}
+
+/** How many client/channel pairs a running tunnel still holds (a private, inspected on purpose). */
+function heldPairs(manager: TunnelManager, tunnelId: string): number | undefined {
+  const runtimes = (manager as unknown as { activeTunnels: Map<string, { pairs: Set<unknown> }> }).activeTunnels;
+  return runtimes.get(tunnelId)?.pairs.size;
 }
 
 async function connectClient(port: number, allowHalfOpen = false): Promise<net.Socket> {
@@ -299,6 +356,36 @@ function chattySlowReader(socket: net.Socket): Promise<{ received: number; reset
       resolve({ received, reset });
     });
   });
+}
+
+/** An SSH connection whose direct-tcpip channels come from `open`, for tests that need to script one. */
+function fakeFactory(open: () => Duplex): SshFactory {
+  const connection: SshConnection = {
+    openShell: async () => new Duplex({ read() {} }),
+    openDirectTcp: async () => open(),
+    openSftp: async () => {
+      throw new Error("not used");
+    },
+    exec: async () => new Duplex({ read() {} }),
+    requestForwardIn: async (_bindAddr, bindPort) => bindPort,
+    cancelForwardIn: async () => undefined,
+    onTcpConnection: () => () => undefined,
+    onClose: () => () => undefined,
+    getBanner: () => undefined,
+    dispose: () => undefined
+  };
+  return { connect: async () => connection };
+}
+
+function fakeProfile(localPort: number): TunnelProfile {
+  return {
+    id: "profile", name: "profile", localPort, remoteIP: "127.0.0.1", remotePort: 9, autoStart: false,
+    tunnelType: "local", connectionMode: "shared", localBindAddress: "127.0.0.1"
+  };
+}
+
+function fakeServer(): ServerConfig {
+  return { id: "srv", name: "srv", host: "127.0.0.1", port: 22, username: "user", authType: "password", isHidden: false };
 }
 
 describe("TunnelManager paired teardown over a real SSH connection", () => {
@@ -394,6 +481,177 @@ describe("TunnelManager paired teardown over a real SSH connection", () => {
     expect(await waitFor(() => received === 3.5 * MiB)).toBe(true);
   });
 
+  it("keeps writing a clean upload past the linger while the channel makes progress", async () => {
+    // A channel the server lets write one chunk every 50 ms, holding the rest
+    // (an ssh2 channel's progress is the window the server grants). Its
+    // high-water mark lets the tunnel read the whole upload and the client's
+    // FIN, so the client's socket closes long before the channel is done.
+    let written = 0;
+    let channel: Duplex | undefined;
+    const manager = new TunnelManager(fakeFactory(() => {
+      channel = new Duplex({
+        writableHighWaterMark: 8 * MiB,
+        read() {},
+        write: (chunk: Buffer, _encoding, callback) => {
+          setTimeout(() => {
+            if (!channel?.destroyed) written += chunk.length;
+            callback();
+          }, 50);
+        }
+      });
+      return channel;
+    }), fakeFactory(() => {
+      throw new Error("not used");
+    }), undefined, undefined, { closeLingerMs: 150 });
+    const localPort = await freePort();
+    await manager.start(fakeProfile(localPort), fakeServer(), { connectionMode: "shared" });
+    cleanups.push(() => manager.stopAll());
+    const client = await connectClient(localPort);
+
+    client.end(Buffer.alloc(MiB, 0x65));
+    expect(await waitFor(() => client.destroyed)).toBe(true);
+
+    // The bound used to run from the client's socket closing, whatever the
+    // channel was still writing: the rest was dropped, and the target saw a
+    // clean end.
+    expect(await waitFor(() => written === MiB, 10_000)).toBe(true);
+    expect(await waitFor(() => channel?.destroyed === true)).toBe(true);
+  });
+
+  it("keeps sending a slow client the rest past the linger while it makes progress", async () => {
+    const target = await startSinkTarget();
+    const localPort = await freePort();
+    const { ssh } = await startTunnel("local", "shared", { local: localPort, remote: target.port }, { closeLingerMs: 300 });
+    const client = await connectClient(localPort);
+    let received = 0;
+    client.on("data", (chunk: Buffer) => {
+      received += chunk.length;
+      client.pause();
+      setTimeout(() => client.resume(), 20);
+    });
+    expect(await waitFor(() => ssh.channels.length === 1)).toBe(true);
+
+    ssh.channels[0].channel.end(Buffer.alloc(4 * MiB, 0x66));
+
+    // The client takes more than four lingers to read it all. Through a real
+    // socket this passes with a fixed bound too: the pipe's backpressure
+    // leaves at most one chunk in Node when the channel closes, and what the
+    // kernel holds survives the socket's close. The joinStreams unit test is
+    // the one that tells a progress bound from a fixed one; this one guards
+    // the whole path against cutting a slow client off.
+    expect(await waitFor(() => client.readableEnded, 20_000)).toBe(true);
+    expect(received).toBe(4 * MiB);
+  }, 30_000);
+
+  it("still closes a channel that can write nothing more once the linger runs out", async () => {
+    const ssh = await startSshServer({ forward: false });
+    const localPort = await freePort();
+    await startTunnel("local", "shared", { local: localPort, remote: 9 }, { server: ssh, closeLingerMs: 300 });
+    const client = await connectClient(localPort);
+    // The server takes a little over 3 MiB and then never grants more window.
+    client.end(Buffer.alloc(3.5 * MiB, 0x67));
+    expect(await waitFor(() => client.destroyed)).toBe(true);
+
+    expect(await waitFor(() => closedByClient(ssh.channels[0]), 3_000)).toBe(true);
+  });
+
+  it("still closes a socket whose client takes nothing more once the linger runs out", async () => {
+    // As in the Stop test below: more queued than loopback buffers hold, for
+    // a client that has stopped reading.
+    let channel: Duplex | undefined;
+    const manager = new TunnelManager(fakeFactory(() => {
+      channel = new Duplex({ read() {}, write: (_chunk, _encoding, callback) => callback() });
+      channel.push(Buffer.alloc(32 * MiB));
+      channel.push(null);
+      return channel;
+    }), fakeFactory(() => {
+      throw new Error("not used");
+    }), undefined, undefined, { closeLingerMs: 300 });
+    const localPort = await freePort();
+    await manager.start(fakeProfile(localPort), fakeServer(), { connectionMode: "shared" });
+    cleanups.push(() => manager.stopAll());
+    const client = await connectClient(localPort);
+    client.pause();
+    expect(await waitFor(() => channel?.readableEnded === true)).toBe(true);
+    channel?.destroy();
+
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    let received = 0;
+    client.on("data", (chunk: Buffer) => {
+      received += chunk.length;
+    });
+    client.resume();
+
+    // Given up on, the socket was closed with what it still held.
+    expect(await waitFor(() => client.destroyed)).toBe(true);
+    expect(received).toBeLessThan(32 * MiB);
+  });
+
+  it("waits for the server to answer the channel's CLOSE before disposing an isolated connection", async () => {
+    const target = await startSinkTarget({ slow: true });
+    const localPort = await freePort();
+    await startTunnel("local", "isolated", { local: localPort, remote: target.port });
+    const client = await connectClient(localPort);
+
+    client.end(Buffer.alloc(8 * MiB, 0x68));
+
+    // Like sshd, the server still holds what the slow target has not taken
+    // when the channel has written everything and closes, and drops it if the
+    // client disconnects before the server's own CLOSE.
+    expect(await waitFor(() => target.received() === 8 * MiB, 20_000)).toBe(true);
+  }, 30_000);
+
+  it("disposes an isolated connection whose server never answers the channel's CLOSE once the bound runs out", async () => {
+    const ssh = await startSshServer({ forward: false, answerClose: false });
+    const localPort = await freePort();
+    await startTunnel("local", "isolated", { local: localPort, remote: 9 }, { server: ssh, closeAnswerTimeoutMs: 300 });
+    const client = await connectClient(localPort);
+    client.end("bye");
+    expect(await waitFor(() => closedByClient(ssh.channels[0]))).toBe(true);
+
+    expect(await waitFor(() => ssh.channels[0].peerClosed(), 3_000)).toBe(true);
+  });
+
+  for (const tunnelType of ["local", "dynamic"] as const) {
+    for (const leaving of ["resets", "hangs up"] as const) {
+      it(`disposes the isolated connection of a client that ${leaving} (${tunnelType})`, async () => {
+        const target = await startEchoTarget();
+        const localPort = await freePort();
+        const { ssh, manager, tunnelId } = await startTunnel(tunnelType, "isolated", { local: localPort, remote: target.port });
+        const client = await openClient(tunnelType, localPort, target.port);
+        expect(await echo(client, "hello")).toBe("hello");
+        const other = await openClient(tunnelType, localPort, target.port);
+        expect(await echo(other, "other")).toBe("other");
+        expect(heldPairs(manager, tunnelId)).toBe(2);
+
+        if (leaving === "resets") client.resetAndDestroy();
+        else client.end();
+
+        expect(await waitFor(() => ssh.channels[0].peerClosed())).toBe(true);
+        expect(await waitFor(() => heldPairs(manager, tunnelId) === 1)).toBe(true);
+        expect(ssh.channels[1].peerClosed()).toBe(false);
+        expect(await echo(other, "unaffected")).toBe("unaffected");
+      });
+    }
+  }
+
+  it("disposes the isolated connection once the server closes the channel, though the client has not hung up", async () => {
+    const target = await startEchoTarget();
+    const localPort = await freePort();
+    const { ssh } = await startTunnel("local", "isolated", { local: localPort, remote: target.port });
+    const client = await connectClient(localPort, true);
+    expect(await echo(client, "hello")).toBe("hello");
+    client.resume();
+
+    ssh.channels[0].channel.close();
+
+    // The socket only drains to the client now; the connection used to stay
+    // open — a login, and any jump-host lease under it — until the client
+    // hung up or the linger ran out.
+    expect(await waitFor(() => ssh.channels[0].peerClosed(), 3_000)).toBe(true);
+    expect(client.destroyed).toBe(false);
+  });
+
   for (const [tunnelType, connectionMode] of [["local", "shared"], ["local", "isolated"], ["dynamic", "shared"]] as const) {
     it(`closes a socket whose client never hangs up after its channel closed, once the linger runs out (${tunnelType}, ${connectionMode})`, async () => {
       const target = await startEchoTarget();
@@ -486,36 +744,15 @@ describe("TunnelManager paired teardown over a real SSH connection", () => {
     // once, more than loopback buffers hold, so the tunnel's socket is left
     // with bytes the paused client will never take.
     let channel: Duplex | undefined;
-    const connection: SshConnection = {
-      openShell: async () => new Duplex({ read() {} }),
-      openDirectTcp: async () => {
-        channel = new Duplex({ read() {}, write: (_chunk, _encoding, callback) => callback() });
-        channel.push(Buffer.alloc(32 * MiB));
-        channel.push(null);
-        return channel;
-      },
-      openSftp: async () => {
-        throw new Error("not used");
-      },
-      exec: async () => new Duplex({ read() {} }),
-      requestForwardIn: async (_bindAddr, bindPort) => bindPort,
-      cancelForwardIn: async () => undefined,
-      onTcpConnection: () => () => undefined,
-      onClose: () => () => undefined,
-      getBanner: () => undefined,
-      dispose: () => undefined
-    };
-    const factory: SshFactory = { connect: async () => connection };
+    const factory = fakeFactory(() => {
+      channel = new Duplex({ read() {}, write: (_chunk, _encoding, callback) => callback() });
+      channel.push(Buffer.alloc(32 * MiB));
+      channel.push(null);
+      return channel;
+    });
     const manager = new TunnelManager(factory, factory);
     const localPort = await freePort();
-    const tunnel = await manager.start(
-      {
-        id: "profile", name: "profile", localPort, remoteIP: "127.0.0.1", remotePort: 9, autoStart: false,
-        tunnelType: "local", connectionMode: "shared", localBindAddress: "127.0.0.1"
-      },
-      { id: "srv", name: "srv", host: "127.0.0.1", port: 22, username: "user", authType: "password", isHidden: false },
-      { connectionMode: "shared" }
-    );
+    const tunnel = await manager.start(fakeProfile(localPort), fakeServer(), { connectionMode: "shared" });
     cleanups.push(() => manager.stopAll());
     const client = await connectClient(localPort);
     client.pause();
