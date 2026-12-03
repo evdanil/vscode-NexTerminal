@@ -231,20 +231,21 @@ function holdErrorsUntilOwned(socket: net.Socket): void {
     socket.removeListener("error", hold);
     socket.removeListener("close", holdClose);
     socket.removeListener("newListener", onNewListener);
-    if (unowned) {
-      const error = unowned;
-      // Deferred: `newListener` fires before the consumer's listener is added,
-      // and ssh2 attaches its close/end listeners in the same call.
-      process.nextTick(() => {
-        // A listener added and removed within the tick owns nothing: emitting
-        // now would throw. Keep holding for the next one.
-        if (socket.listenerCount("error") === 0) {
-          arm();
-          return;
-        }
-        socket.emit("error", error);
-      });
-    }
+    // Deferred: `newListener` fires before the consumer's listener is added,
+    // and ssh2 attaches its close/end listeners in the same call.
+    process.nextTick(() => {
+      // A listener added and removed within the tick owns nothing, whether or
+      // not anything is held yet: re-arm (keeping what is held) rather than
+      // leave the socket unguarded or emit into no listeners, which throws.
+      // ssh2 never removes its listener, so this cannot re-arm once it owns.
+      if (socket.listenerCount("error") === 0) {
+        arm();
+        return;
+      }
+      if (unowned) {
+        socket.emit("error", unowned);
+      }
+    });
   }
   arm();
 }
