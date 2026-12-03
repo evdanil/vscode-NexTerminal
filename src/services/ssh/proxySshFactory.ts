@@ -125,28 +125,51 @@ function normalizeProxyTimeoutMs(timeoutMs: number): number {
  * closed, and ssh2, handed a dead socket, waits out its whole `readyTimeout`
  * before reporting a handshake timeout. So the first error is held and
  * re-emitted to the first `error` listener that is added — the consumer — and
- * this listener steps aside, so every later error reaches the consumer directly.
+ * this hold steps aside, so every later error reaches the consumer directly.
+ *
+ * A clean close in that window strands ssh2 the same way. The socket is paused,
+ * but with nothing buffered a FIN still ends it, and it auto-destroys before
+ * ssh2 is listening for `end` or `close`. A `close` before ownership is
+ * therefore held as an error too. It cannot hide bytes ssh2 would have read: a
+ * paused socket with buffered data does not end, so it does not close.
  */
 function holdErrorsUntilOwned(socket: net.Socket): void {
   let unowned: Error | undefined;
   const hold = (error: Error): void => {
     unowned ??= error;
   };
-  const onNewListener = (event: string | symbol): void => {
+  const holdClose = (): void => {
+    unowned ??= new Error("The proxy closed the tunnel before SSH started");
+  };
+  function arm(): void {
+    socket.on("error", hold);
+    socket.on("close", holdClose);
+    // Last, so arming itself is not seen as the consumer's listener.
+    socket.on("newListener", onNewListener);
+  }
+  function onNewListener(event: string | symbol): void {
     if (event !== "error") {
       return;
     }
     socket.removeListener("error", hold);
+    socket.removeListener("close", holdClose);
     socket.removeListener("newListener", onNewListener);
     if (unowned) {
       const error = unowned;
       // Deferred: `newListener` fires before the consumer's listener is added,
       // and ssh2 attaches its close/end listeners in the same call.
-      process.nextTick(() => socket.emit("error", error));
+      process.nextTick(() => {
+        // A listener added and removed within the tick owns nothing: emitting
+        // now would throw. Keep holding for the next one.
+        if (socket.listenerCount("error") === 0) {
+          arm();
+          return;
+        }
+        socket.emit("error", error);
+      });
     }
-  };
-  socket.on("error", hold);
-  socket.on("newListener", onNewListener);
+  }
+  arm();
 }
 
 export class ProxySshFactory implements ContextAwareSshFactory {

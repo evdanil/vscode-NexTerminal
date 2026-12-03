@@ -5,7 +5,7 @@
 ### Fixed
 
 - **SSH through HTTP CONNECT proxies no longer hangs when the proxy sends its success response together with the SSH server's banner.** The tunnel now preserves the banner and any following binary data until SSH takes over, including data received during authentication setup. This also applies to SFTP and port forwarding over these connections.
-- **An HTTP CONNECT proxy that closes the connection before completing its response now fails the connection at once instead of leaving it hanging.** The error reads "HTTP CONNECT proxy closed the connection before completing its response"; before, the attempt never finished, because the proxy handshake timeout cannot fire once the socket has closed. A proxy reset that arrives after the tunnel is open but before SSH has started also fails the connection straight away with that error, instead of after the SSH handshake timeout.
+- **An HTTP CONNECT proxy that closes the connection before completing its response now fails the connection at once instead of leaving it hanging.** The error reads "HTTP CONNECT proxy closed the connection before completing its response"; before, the attempt never finished, because the proxy handshake timeout cannot fire once the socket has closed. If the proxy resets the tunnel after it opens but before SSH has started (while the login is still preparing, for example reading a key file), the connection now fails straight away with the reset error. If it closes the tunnel cleanly in that window, it fails with "The proxy closed the tunnel before SSH started". Both used to wait out the SSH handshake timeout (60 seconds by default) and report "Timed out while waiting for handshake".
 
 ## [2.8.326] — 2026-12-01
 
