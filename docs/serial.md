@@ -81,7 +81,7 @@ Smart Follow keeps the draft while waiting for a device or stopped. Sending is d
 
 ## Character encoding
 
-Device output is read as UTF-8. A character whose bytes arrive in separate reads, as they often do over serial, is shown whole in the terminal, the session transcript, scripts and macros. If the port is lost in the middle of a character, the incomplete bytes appear as one replacement character (�) just before the disconnect message; a Smart Follow reattach starts clean. From a device that does not send UTF-8, a byte from C2 to F4 at the end of a read is held until the next read or the disconnect, rather than shown as � at once. An auto-trigger macro never closes a disconnected tab; only a key press does.
+Device output is read as UTF-8. A character whose bytes arrive in separate reads, as they often do over serial, is shown whole in the terminal, the session transcript, scripts and macros. If the port is lost in the middle of a character, the incomplete bytes appear as one replacement character (�) just before the disconnect message; a Smart Follow reattach starts clean. From a device that does not send UTF-8, a byte from C0 to F7 at the end of a read is held until the next read or the disconnect, rather than shown as � at once. In a disconnected Standard Serial tab, an auto-trigger macro never closes the tab; only a key press does.
 
 ## Transcript line endings
 
