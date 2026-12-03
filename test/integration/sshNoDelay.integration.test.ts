@@ -135,7 +135,13 @@ async function startHttpConnectProxy(): Promise<number> {
   return port(proxy);
 }
 
-/** A minimal SOCKS5 proxy (no auth, IPv4 or domain CONNECT). */
+/**
+ * A minimal SOCKS5 proxy (no auth, IPv4 or domain CONNECT). It holds its
+ * success reply until the target has sent its first bytes (an SSH server's
+ * identification line) and writes both in ONE write, so the client reads them
+ * in one TCP read — the arrival `socks` mishandles (it replays the surplus to
+ * a socket nobody listens to yet), which ProxySshFactory must survive.
+ */
 async function startSocks5Proxy(): Promise<number> {
   const sockets = new Set<net.Socket>();
   const proxy = net.createServer((client) => {
@@ -154,12 +160,15 @@ async function startSocks5Proxy(): Promise<number> {
       const addrLength = atyp === 0x01 ? 4 : atyp === 0x03 ? 1 + buffer[4] : 16;
       if (buffer.length < 4 + addrLength + 2) return;
       client.removeListener("data", onData);
+      client.pause();
       const host = atyp === 0x01
         ? Array.from(buffer.subarray(4, 8)).join(".")
         : buffer.subarray(5, 5 + buffer[4]).toString("latin1");
       const targetPort = buffer.readUInt16BE(4 + addrLength);
-      const upstream = net.connect(targetPort, host, () => {
-        client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+      const upstream = net.connect(targetPort, host);
+      upstream.on("error", () => undefined);
+      upstream.once("data", (first: Buffer) => {
+        client.write(Buffer.concat([Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]), first]));
         pipeBoth(client, upstream);
       });
       sockets.add(upstream);
@@ -280,5 +289,35 @@ describe("TCP_NODELAY on SSH sockets (issue #353)", () => {
     const sockets = noDelaySockets().filter((socket) => socket.remotePort === ssh.port);
     expect(sockets).toHaveLength(1);
     expect(ssh.peerPorts[0]).toBe(sockets[0].localPort);
+  });
+});
+
+describe("SOCKS5 reply arriving in one read with the SSH server's identification", () => {
+  // The fixture proxy always coalesces. Before the fix the banner `socks`
+  // replayed reached no listener, ssh2 met binary KEXINIT where it expected
+  // "SSH-2.0-…", and the login failed instead of resolving.
+  it("logs in to a target through the proxy", async () => {
+    const ssh = await startSshServer();
+    const proxyPort = await startSocks5Proxy();
+    const target = server("via-socks", ssh.port, { proxy: { type: "socks5", host: "127.0.0.1", port: proxyPort } });
+    const runtime = await createStack([target]);
+
+    const connection = await runtime.proxiedFactory.connect(target);
+    cleanups.push(() => connection.dispose());
+
+    expect(ssh.peerPorts).toHaveLength(1);
+  });
+
+  it("logs in to a jump host through the proxy, and to the target behind it", async () => {
+    const ssh = await startSshServer();
+    const proxyPort = await startSocks5Proxy();
+    const jump = server("jump-via-socks", ssh.port, { proxy: { type: "socks5", host: "127.0.0.1", port: proxyPort } });
+    const target = server("behind-jump", ssh.port, { proxy: { type: "ssh", jumpHostId: "jump-via-socks" } });
+    const runtime = await createStack([jump, target]);
+
+    const connection = await runtime.proxiedFactory.connect(target);
+    cleanups.push(() => connection.dispose());
+
+    expect(ssh.peerPorts).toHaveLength(2);
   });
 });
