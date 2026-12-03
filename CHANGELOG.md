@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.327] — 2026-12-03
+
+### Fixed
+
+- **SSH through HTTP CONNECT proxies no longer hangs when the proxy sends its success response together with the SSH server's banner.** The tunnel now preserves the banner and any following binary data until SSH takes over, including data received during authentication setup. This also applies to SFTP and port forwarding over these connections.
+
 ## [2.8.326] — 2026-12-01
 
 ### Added

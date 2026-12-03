@@ -816,30 +816,35 @@ export class ProxySshFactory implements ContextAwareSshFactory {
         reject(new Error(`HTTP CONNECT proxy error: ${error.message}`));
       });
 
-      let responseData = "";
+      let responseData = Buffer.alloc(0);
       const onData = (chunk: Buffer): void => {
-        responseData += chunk.toString();
+        responseData = Buffer.concat([responseData, chunk]);
 
-        if (responseData.length > MAX_HTTP_RESPONSE_SIZE) {
+        const headerEnd = responseData.indexOf("\r\n\r\n");
+        const headerSize = headerEnd === -1 ? responseData.length : headerEnd + 4;
+        if (headerSize > MAX_HTTP_RESPONSE_SIZE) {
           socket.destroy();
           reject(new Error("HTTP CONNECT proxy response too large"));
           return;
         }
 
-        const headerEnd = responseData.indexOf("\r\n\r\n");
         if (headerEnd === -1) {
           return; // Headers not complete yet
         }
+        // Stop flowing before removing the parser: otherwise unshifted bytes
+        // (or a later read) can be discarded before ssh2 takes over.
+        socket.pause();
         socket.removeListener("data", onData);
         socket.setTimeout(0);
+        socket.removeListener("timeout", onTimeout);
 
-        const statusLine = responseData.substring(0, responseData.indexOf("\r\n"));
+        const statusLine = responseData.subarray(0, responseData.indexOf("\r\n")).toString("latin1");
         const statusCode = parseInt(statusLine.split(" ")[1], 10);
         if (statusCode === 200) {
-          // Push back any data that arrived after the HTTP headers (e.g., SSH banner)
-          const trailing = responseData.substring(headerEnd + 4);
+          // Return the raw tunnel bytes, without a lossy text round trip.
+          const trailing = responseData.subarray(headerEnd + 4);
           if (trailing.length > 0) {
-            socket.unshift(Buffer.from(trailing));
+            socket.unshift(trailing);
           }
           resolve(socket);
         } else {
@@ -850,10 +855,11 @@ export class ProxySshFactory implements ContextAwareSshFactory {
 
       socket.on("data", onData);
 
-      socket.setTimeout(this.proxyTimeoutMs, () => {
+      const onTimeout = (): void => {
         socket.destroy();
         reject(new Error("HTTP CONNECT proxy handshake timed out"));
-      });
+      };
+      socket.setTimeout(this.proxyTimeoutMs, onTimeout);
     });
   }
 }

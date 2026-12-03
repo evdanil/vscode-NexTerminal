@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import type { Duplex } from "node:stream";
+import { Duplex } from "node:stream";
 import type { SFTPWrapper } from "ssh2";
 import type { HttpConnectProxy, ServerConfig, Socks5Proxy } from "../../src/models/config";
 import type { ContextAwareSshFactory, PasswordPrompt, SecretVault, SshCommandChannel, SshConnection, SshConnector } from "../../src/services/ssh/contracts";
@@ -112,6 +112,7 @@ function createMockHttpSocket() {
       }
       return socket;
     }),
+    pause: vi.fn(),
     unshift: vi.fn(),
     emitData: (raw: string | Buffer) => {
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
@@ -1136,10 +1137,85 @@ describe("ProxySshFactory", () => {
     socket.emitData("HTTP/1.1 200 OK\r\nProxy-Agent: test\r\n\r\nSSH-2.0-test-banner");
     await promise;
 
+    expect(socket.pause).toHaveBeenCalledTimes(1);
+    expect(socket.pause.mock.invocationCallOrder[0]).toBeLessThan(socket.unshift.mock.invocationCallOrder[0]);
     expect(socket.unshift).toHaveBeenCalledTimes(1);
     const pushed = socket.unshift.mock.calls[0][0] as Buffer;
     expect(pushed.toString()).toBe("SSH-2.0-test-banner");
   });
+
+  it.each(["combined", "binary", "fragmented", "header-only", "large-payload"])(
+    "preserves the HTTP CONNECT tunnel bytes until the consumer resumes (%s)",
+    async (mode) => {
+      const server = makeServer({
+        proxy: { type: "http", host: "proxy.local", port: 3128 }
+      });
+      // A real Readable's flowing/unshift semantics, not a mock that merely
+      // records calls. push() supplies the exact TCP read boundaries.
+      const stream = new Duplex({
+        read() {},
+        write(_chunk, _encoding, callback) { callback(); }
+      });
+      const socket = Object.assign(stream, {
+        setTimeout: vi.fn((_ms: number, callback?: () => void) => {
+          if (callback) stream.once("timeout", callback);
+          return stream;
+        })
+      });
+      const write = vi.spyOn(socket, "write");
+      await mockNetCreateConnectionWithSocket(socket);
+      const header = Buffer.from("HTTP/1.1 200 OK\r\nProxy-Agent: test\r\n\r\n");
+      const banner = Buffer.from("SSH-2.0-test-banner\r\n");
+      const binary = Buffer.from([0x00, 0xff, 0x80, 0xc3, 0x28, 0xfe]);
+      const trailing = mode === "header-only" ? Buffer.alloc(0)
+        : mode === "combined" ? banner
+        : mode === "large-payload" ? Buffer.concat([banner, Buffer.alloc(65536, 0xff)])
+        : Buffer.concat([banner, binary]);
+      const later = Buffer.from([0x01, 0x02, 0xff]);
+
+      let connection: SshConnection | undefined;
+      try {
+        const factory = await createFactory();
+        const promise = factory.connect(server);
+        await waitForSocketWrite({ write });
+        if (mode === "fragmented") {
+          socket.push(header.subarray(0, -1));
+          socket.push(Buffer.concat([header.subarray(-1), trailing]));
+        } else {
+          socket.push(Buffer.concat([header, trailing]));
+        }
+        connection = await promise;
+
+        // Authentication may not attach its reader immediately. Any subsequent
+        // data must also stay buffered until that reader explicitly resumes.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        socket.push(later);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const paused = socket.readableFlowing === false;
+        expect(socket.listenerCount("data")).toBe(0);
+        expect(socket.destroyed).toBe(false);
+
+        const received: Buffer[] = [];
+        socket.on("data", (chunk: Buffer) => received.push(chunk));
+        socket.resume();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(Buffer.concat(received)).toEqual(Buffer.concat([trailing, later]));
+        expect(paused).toBe(true);
+        expect(socket.setTimeout).toHaveBeenLastCalledWith(0);
+        expect(socket.listenerCount("timeout")).toBe(0);
+
+        const onClose = vi.fn();
+        connection.onClose(onClose);
+        connection.dispose();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(socket.destroyed).toBe(true);
+        expect(onClose).toHaveBeenCalledTimes(1);
+      } finally {
+        connection?.dispose();
+        socket.destroy();
+      }
+    }
+  );
 
   it("emits onClose when an HTTP CONNECT proxy socket closes after connection", async () => {
     const server = makeServer({

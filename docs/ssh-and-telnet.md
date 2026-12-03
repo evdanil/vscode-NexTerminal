@@ -221,6 +221,8 @@ Three proxy types are supported per server:
 - **SOCKS5 Proxy** — Connect through a SOCKS5 proxy server with optional username/password authentication.
 - **HTTP CONNECT Proxy** — Connect through an HTTP proxy using the CONNECT method, common in corporate environments.
 
+HTTP CONNECT also handles proxies that deliver the SSH server's identification banner together with their success response, rather than requiring a separate network read. There is nothing to configure for this.
+
 ### Connect Through a Proxy
 
 If your target server is behind a firewall or bastion host:
