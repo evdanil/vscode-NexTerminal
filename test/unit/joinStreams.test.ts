@@ -172,6 +172,115 @@ describe("joinStreams", () => {
     expect(settled).toBe(1);
   });
 
+  it("keeps a channel that is still writing out what it holds past the linger", async () => {
+    const socket = plainStream();
+    const channel = heldStream();
+    joinStreams(socket.stream, channel.stream, { lingerMs: 100 });
+    for (let i = 0; i < 10; i++) socket.stream.push(`chunk ${i}`);
+    socket.stream.push(null);
+    await tick();
+    socket.stream.destroy();
+    await tick();
+
+    // One write completes every 20 ms: 200 ms in all, two lingers, never
+    // a whole linger without progress.
+    for (let i = 0; i < 10; i++) {
+      await sleep(20);
+      expect(channel.stream.destroyed).toBe(false);
+      channel.flush();
+    }
+    await tick();
+
+    expect(channel.written).toHaveLength(10);
+    expect(channel.stream.destroyed).toBe(true);
+  });
+
+  it("keeps a socket that is still writing to its client past the linger, then gives up once it stalls", async () => {
+    const socket = heldStream();
+    const channel = plainStream();
+    joinStreams(socket.stream, channel.stream, { lingerMs: 100 });
+    for (let i = 0; i < 10; i++) channel.stream.push(`chunk ${i}`);
+    channel.stream.push(null);
+    await tick();
+    channel.stream.destroy();
+    await tick();
+
+    for (let i = 0; i < 9; i++) {
+      await sleep(20);
+      expect(socket.stream.destroyed).toBe(false);
+      socket.flush();
+    }
+    // The last write never completes: the client has stopped reading.
+    await sleep(300);
+
+    expect(socket.written).toHaveLength(10);
+    expect(socket.stream.destroyed).toBe(true);
+  });
+
+  it("finishes with a channel it closed only once the channel closes, or the answer bound runs out", async () => {
+    const socket = plainStream();
+    // Like an ssh2 channel: emitClose off, so destroy() alone emits no 'close';
+    // that comes with the server's own CLOSE.
+    const channel = new Duplex({ emitClose: false, read() {}, write: (_chunk, _encoding, callback) => callback() });
+    const events: string[] = [];
+    joinStreams(socket.stream, channel, {
+      lingerMs: NO_LINGER,
+      closeAnswerTimeoutMs: NO_LINGER,
+      onChannelDone: () => events.push("channel done"),
+      onSettled: () => events.push("settled")
+    });
+
+    socket.stream.destroy();
+    await tick();
+    expect(channel.destroyed).toBe(true);
+    expect(events).toEqual([]);
+
+    channel.emit("close");
+    await tick();
+
+    expect(events).toEqual(["channel done", "settled"]);
+  });
+
+  it("gives up waiting for a closed channel's answer once the answer bound runs out", async () => {
+    const socket = plainStream();
+    const channel = new Duplex({ emitClose: false, read() {}, write: (_chunk, _encoding, callback) => callback() });
+    let channelDone = 0;
+    joinStreams(socket.stream, channel, {
+      lingerMs: NO_LINGER,
+      closeAnswerTimeoutMs: 30,
+      onChannelDone: () => {
+        channelDone += 1;
+      }
+    });
+
+    socket.stream.destroy();
+    await tick();
+    expect(channelDone).toBe(0);
+    await sleep(60);
+
+    expect(channelDone).toBe(1);
+  });
+
+  it("finishes with a channel the server closed while its socket still drains to the client", async () => {
+    const socket = heldStream();
+    const channel = plainStream();
+    const events: string[] = [];
+    joinStreams(socket.stream, channel.stream, {
+      lingerMs: NO_LINGER,
+      onChannelDone: () => events.push("channel done"),
+      onSettled: () => events.push("settled")
+    });
+
+    channel.stream.push("reply");
+    channel.stream.push(null);
+    await tick();
+    channel.stream.destroy();
+    await tick();
+
+    expect(events).toEqual(["channel done"]);
+    expect(socket.stream.destroyed).toBe(false);
+  });
+
   it("does not tear down a half-closed pair: the other side may keep sending", async () => {
     const socket = plainStream();
     const channel = plainStream();
