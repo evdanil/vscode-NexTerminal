@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.327] — 2026-12-03
+
+### Fixed
+
+- **SSH logins through a SOCKS5 proxy no longer time out when the proxy forwards the server's greeting together with its own reply.** When the proxy's success reply and the SSH server's identification line arrived in one read, the identification was lost and the login failed with "Timed out while waiting for handshake". This affected direct targets, jump hosts reached through a SOCKS5 proxy, and isolated-mode tunnels. A proxy that resets or closes the tunnel during login, before the SSH handshake starts, now fails the login at once with the socket error or "The proxy closed the tunnel before SSH started"; before, a reset was an uncaught error in the extension host and a close left the login waiting for the handshake timeout.
+
 ## [2.8.326] — 2026-12-01
 
 ### Added
