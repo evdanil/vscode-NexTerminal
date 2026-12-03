@@ -194,8 +194,9 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     // Fence synchronous close callbacks during teardown from entering the
     // reconnectable-disconnect path.
     this.disconnected = true;
-    this.observerHub.pauseIntervalMacros();
+    // Before the pause: see handleDisconnect.
     this.flushOutputDecoder();
+    this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
     // Extension deactivate reaches the PTYs here. The transcript writer is
     // buffered, so anything still queued has to be forced out now.
@@ -219,7 +220,10 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     this.disposed = true;
     this.releaseConnectFence();
     this.oscFilter.reset();
-    // Nothing can render or log a held partial character any more: drop it.
+    // Dropped, not flushed: dispose is the tab closing on a live session (a
+    // disconnect has already flushed and cleared it), so the character was cut
+    // off by the user's own close, not by the connection. Recording U+FFFD in
+    // the transcript would mark a transport fault that never happened.
     this.outputDecoder = undefined;
     this.highlighterStream?.dispose();
     this.stream?.destroy();
@@ -242,9 +246,13 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     if (this.disposed || this.disconnected || generation !== this.connectionGeneration) {
       return;
     }
-    this.observerHub.pauseIntervalMacros();
+    // `disconnected` first, so an observer reacting to the decoder tail cannot
+    // write into the dying channel (writeProgrammatic checks it). The tail is
+    // the connection's last output, so it goes out before the interval-macro
+    // pause: no output reaches observers after they have been paused.
     this.disconnected = true;
     this.flushOutputDecoder();
+    this.observerHub.pauseIntervalMacros();
     this.highlighterStream?.flush();
     // The session can sit disconnected indefinitely (or be reconnected), so the
     // buffered transcript tail must reach disk at the moment of disconnect.
@@ -481,7 +489,9 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
         }
         // A chunk that is only the head of a split character decodes to "":
         // nothing to show yet, and the chunk carrying the rest reports activity.
-        const rawText = typeof data === "string" ? data : decoder.write(data);
+        // A string chunk (only if something set an encoding on the channel)
+        // still goes through the decoder, so it cannot overtake held bytes.
+        const rawText = decoder.write(typeof data === "string" ? Buffer.from(data, "utf8") : data);
         if (rawText.length === 0) {
           return;
         }

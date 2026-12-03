@@ -1809,6 +1809,134 @@ describe("SshPty", () => {
       s.pty.dispose();
     });
 
+    it("on disconnect, the held tail goes through the highlighter stream and transcript before both are flushed and before the banner", async () => {
+      const stream = new PassThrough();
+      const first = createConnection(stream);
+      const events: string[] = [];
+      let emitHighlighted: (text: string) => void = () => {};
+      let pending = "";
+      // Buffers like the real stream does: nothing renders until flush.
+      const highlighterStream = {
+        push: vi.fn((text: string) => {
+          pending += text;
+        }),
+        flush: vi.fn(() => {
+          events.push("highlighter.flush");
+          if (pending) emitHighlighted(pending);
+          pending = "";
+        }),
+        dispose: vi.fn()
+      };
+      const highlighter = {
+        createStream: vi.fn((emit: (text: string) => void) => {
+          emitHighlighted = emit;
+          return highlighterStream;
+        })
+      };
+      const transcript = {
+        write: vi.fn((text: string) => events.push(`transcript.write ${JSON.stringify(text)}`)),
+        flush: vi.fn(() => events.push("transcript.flush")),
+        close: vi.fn()
+      };
+      const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn(), onDisconnected: vi.fn() };
+      const logger = { log: vi.fn(), logOutput: vi.fn(), close: vi.fn() };
+      const pty = new SshPty(
+        makeServer(),
+        { connect: vi.fn(async () => first.connection) } as any,
+        callbacks,
+        logger as any,
+        transcript as any,
+        highlighter as any
+      );
+      pty.onDidWrite((text) => {
+        if (text.includes("�")) events.push("render U+FFFD");
+        if (text.includes("Connection lost.")) events.push("banner");
+      });
+      pty.open();
+      await flushAsync();
+
+      stream.emit("data", Buffer.from("€", "utf8").subarray(0, 2));
+      first.emitClose();
+
+      expect(events).toEqual([
+        'transcript.write "�"',
+        "highlighter.flush",
+        "render U+FFFD",
+        "transcript.flush",
+        "banner"
+      ]);
+      pty.dispose();
+    });
+
+    it("delivers the held tail to observers before pausing interval macros, on disconnect and on shutdown", async () => {
+      for (const teardown of ["disconnect", "shutdown"] as const) {
+        const stream = new PassThrough();
+        const first = createConnection(stream);
+        const s = setup(vi.fn(async () => first.connection));
+        const events: string[] = [];
+        s.pty.addOutputObserver({
+          onOutput: (text: string) => events.push(`output ${JSON.stringify(text)}`),
+          pauseIntervalMacros: () => events.push("pause"),
+          dispose: vi.fn()
+        } as any);
+        s.pty.open();
+        await flushAsync();
+
+        stream.emit("data", Buffer.from("é", "utf8").subarray(0, 1));
+        if (teardown === "disconnect") {
+          first.emitClose();
+        } else {
+          s.pty.markShuttingDown("Nexus extension is shutting down.");
+        }
+
+        expect(events, teardown).toEqual(['output "�"', "pause"]);
+        s.pty.dispose();
+      }
+    });
+
+    it("on a stream error, shows the held tail before the error notice", async () => {
+      const stream = new PassThrough();
+      const first = createConnection(stream);
+      const s = setup(vi.fn(async () => first.connection));
+      s.pty.open();
+      await flushAsync();
+      s.writes.length = 0;
+
+      stream.emit("data", Buffer.from("\u{1f600}", "utf8").subarray(0, 3));
+      stream.emit("error", new Error("channel reset"));
+
+      const output = s.writes.join("");
+      expect(output.indexOf("�")).toBeGreaterThan(-1);
+      expect(output.indexOf("�")).toBeLessThan(output.indexOf("[Nexus SSH Error] channel reset"));
+      expect(s.transcriptText()).toBe("�");
+      s.pty.dispose();
+    });
+
+    it("an error from a superseded stream does not end the live connection's decoder mid-character", async () => {
+      const stream1 = new PassThrough();
+      const first = createConnection(stream1);
+      const stream2 = new PassThrough();
+      const second = createConnection(stream2);
+      const s = setup(vi.fn().mockResolvedValueOnce(first.connection).mockResolvedValueOnce(second.connection));
+      s.pty.open();
+      await flushAsync();
+      first.emitClose();
+      await flushAsync();
+      s.pty.handleInput("R");
+      await flushAsync();
+      s.observed.length = 0;
+      s.transcript.write.mockClear();
+
+      const euro = Buffer.from("€", "utf8");
+      stream2.emit("data", euro.subarray(0, 2));
+      stream1.emit("error", new Error("late error from the old channel"));
+      stream2.emit("data", euro.subarray(2));
+
+      expect(s.observed).toEqual(["€"]);
+      expect(s.transcriptText()).toBe("€");
+      s.pty.dispose();
+    });
+
     it("starts a reconnected session with clean output after a partial sequence was held at disconnect", async () => {
       const stream1 = new PassThrough();
       const first = createConnection(stream1);
