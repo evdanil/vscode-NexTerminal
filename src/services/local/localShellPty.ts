@@ -443,9 +443,12 @@ export class LocalShellPty implements vscode.Pseudoterminal, SessionPtyHandle {
    * one U+FFFD where it happened rather than losing it without a trace.
    *
    * `end()` also empties the decoder, which is kept rather than discarded:
-   * the sidecar's PTY reader and its exit watcher are separate threads, so the
-   * shell's last output can arrive after the exit frame, and a tab kept open
-   * after an early exit still shows it. Idempotent.
+   * output can still arrive after the exit frame, and a tab kept open after an
+   * early exit still shows it. The sidecar holds `exit` back until its PTY
+   * reader reaches EOF, but only for a bounded wait (EXIT_OUTPUT_DRAIN in
+   * native/local-pty/src/main.rs): a background process holding the PTY open,
+   * or on Windows a pseudoconsole that reports EOF only once it is closed, ends
+   * the wait on its timeout, and output after that follows `exit`. Idempotent.
    */
   private flushOutputDecoder(): void {
     const tail = this.outputDecoder?.end() ?? "";

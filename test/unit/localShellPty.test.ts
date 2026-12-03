@@ -669,8 +669,9 @@ describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => 
   // Kills: discarding the decoder at the flush instead of reusing it, which
   // silently drops the shell's last output. What this protects is that the
   // output is not LOST. Where it lands (after the exit notice) is not a
-  // design choice: the sidecar's PTY reader and exit watcher are separate
-  // threads racing for stdout, a pre-existing ordering limit of the helper.
+  // design choice: the sidecar holds the exit frame back for its PTY reader
+  // only for a bounded wait, so output can still follow it (a background
+  // process holding the PTY open, a Windows ConPTY tail later than the wait).
   it("does not lose shell output that arrives after the exit frame", () => {
     const h = harness();
     h.start();
