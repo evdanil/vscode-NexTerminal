@@ -897,10 +897,13 @@ describe("SshPty", () => {
       expect(output).not.toContain("\x1b[3J");
       expect(transportWrite).not.toHaveBeenCalled();
       const resetIndex = writes.indexOf(RESET_TERMINAL_MODES);
-      const bannerIndex = writes.findIndex((text) =>
-        text.includes("Remote host closed the session") || text.includes("Connection lost")
-      );
+      // Only a clean end of the stream is the remote host closing the session;
+      // a close or an error is a lost connection.
+      const expectedBanner = cause === "stream end" ? "Remote host closed the session." : "Connection lost.";
+      const otherBanner = cause === "stream end" ? "Connection lost." : "Remote host closed the session.";
+      const bannerIndex = writes.findIndex((text) => text.includes(expectedBanner));
       expect(bannerIndex).toBeGreaterThan(resetIndex);
+      expect(output).not.toContain(otherBanner);
 
       pty.dispose();
     }
@@ -2006,6 +2009,91 @@ describe("SshPty", () => {
       expect(s.observed).toEqual([]);
       expect(s.writes.join("")).not.toContain("�");
       expect(s.transcript.close).toHaveBeenCalledTimes(1);
+    });
+
+    it("a live stream error shows its notice after the pending highlighted output and tail, before the mode reset and the Connection lost banner", async () => {
+      const stream = new PassThrough();
+      const first = createConnection(stream);
+      let emitHighlighted: (text: string) => void = () => {};
+      let pending = "";
+      // Buffers like the real stream does: nothing renders until flush.
+      const highlighterStream = {
+        push: vi.fn((text: string) => {
+          pending += text;
+        }),
+        flush: vi.fn(() => {
+          if (pending) emitHighlighted(`[highlighted]${pending}`);
+          pending = "";
+        }),
+        dispose: vi.fn()
+      };
+      const highlighter = {
+        createStream: vi.fn((emit: (text: string) => void) => {
+          emitHighlighted = emit;
+          return highlighterStream;
+        })
+      };
+      const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn(), onDisconnected: vi.fn() };
+      const logger = { log: vi.fn(), logOutput: vi.fn(), close: vi.fn() };
+      const writes: string[] = [];
+      const pty = new SshPty(
+        makeServer(),
+        { connect: vi.fn(async () => first.connection) } as any,
+        callbacks,
+        logger as any,
+        undefined,
+        highlighter as any
+      );
+      pty.onDidWrite((text) => writes.push(text));
+      pty.open();
+      await flushAsync();
+      writes.length = 0;
+
+      stream.emit("data", Buffer.from("router# €", "utf8").subarray(0, 10));
+      stream.emit("error", new Error("channel reset"));
+
+      const at = (predicate: (text: string) => boolean): number => writes.findIndex(predicate);
+      const output = at((text) => text === "[highlighted]router# �");
+      const notice = at((text) => text === "\r\n[Nexus SSH Error] channel reset\r\n");
+      const reset = at((text) => text === RESET_TERMINAL_MODES);
+      const banner = at((text) => text.includes("Connection lost."));
+      const prompt = at((text) => text.includes("Press R to reconnect"));
+      expect(output).toBeGreaterThan(-1);
+      expect(notice).toBeGreaterThan(output);
+      expect(reset).toBeGreaterThan(notice);
+      expect(banner).toBeGreaterThan(reset);
+      expect(prompt).toBeGreaterThan(banner);
+      expect(writes.filter((text) => text.includes("[Nexus SSH Error]"))).toHaveLength(1);
+      expect(writes.join("")).not.toContain("Remote host closed the session.");
+      pty.dispose();
+    });
+
+    it("an error from a torn-down or superseded stream still prints its notice, without tearing down the live session", async () => {
+      const stream1 = new PassThrough();
+      const first = createConnection(stream1);
+      const stream2 = new PassThrough();
+      const second = createConnection(stream2);
+      const s = setup(vi.fn().mockResolvedValueOnce(first.connection).mockResolvedValueOnce(second.connection));
+      s.pty.open();
+      await flushAsync();
+
+      // Torn down: the close ran first, the error arrives after it.
+      first.emitClose();
+      await flushAsync();
+      s.writes.length = 0;
+      stream1.emit("error", new Error("error after close"));
+      expect(s.writes).toEqual(["\r\n[Nexus SSH Error] error after close\r\n"]);
+
+      // Superseded: the old stream errors once the reconnect is live.
+      s.pty.handleInput("R");
+      await flushAsync();
+      s.writes.length = 0;
+      stream1.emit("error", new Error("late error from the old channel"));
+      expect(s.writes).toEqual(["\r\n[Nexus SSH Error] late error from the old channel\r\n"]);
+      expect(s.callbacks.onDisconnected).toHaveBeenCalledTimes(1);
+      stream2.emit("data", Buffer.from("still live\r\n", "utf8"));
+      expect(s.writes.join("")).toContain("still live");
+      s.pty.dispose();
     });
 
     it("starts a reconnected session with clean output after a partial sequence was held at disconnect", async () => {
