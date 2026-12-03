@@ -225,6 +225,36 @@ describe("connectServer — server removed while progress is pending", () => {
   });
 });
 
+describe("connectServer — Telnet auto-trigger macros", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  // ⊘ #366: the observer wrote macros with no source, so TelnetPty took a macro
+  // that fired after the device hung up as the key press that closes the tab.
+  it("delivers an auto-trigger macro to the Telnet pty as a macro, not a key press", async () => {
+    vi.mocked(vscode.window.withProgress as any).mockImplementation(
+      async (_options: unknown, task: () => Promise<unknown>) => task()
+    );
+    const server = makeServer({ protocol: "telnet" });
+    const { ctx } = setupHarness({ profiles: [], activeTunnels: [], servers: [server] });
+    let send!: (text: string) => void;
+    vi.mocked(ctx.macroAutoTrigger.createObserver).mockImplementation((write: (text: string) => void) => {
+      send = write;
+      return {} as never;
+    });
+    const handleInput = vi.fn();
+    vi.mocked(TelnetPty).mockImplementationOnce(function () {
+      return { addOutputObserver: mockAddOutputObserver, handleInput } as never;
+    });
+
+    await connectServer(ctx, server.id);
+    send("show ver\r");
+
+    expect(handleInput).toHaveBeenCalledExactlyOnceWith("show ver\r", "macro");
+  });
+});
+
 describe("connectServer — equal-content replacement while progress is pending", () => {
   beforeEach(() => {
     vi.clearAllMocks();

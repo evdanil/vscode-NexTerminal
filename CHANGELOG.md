@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.328] — 2026-12-03
+
+### Fixed
+
+- **An auto-trigger macro that fires after a Telnet session ends no longer closes the tab (#366).** A trigger matching a banner or prompt the device printed just before hanging up used to close the tab, taking the disconnect notice and the scrollback with it. Input you send yourself (typing, a paste, or a macro you run) still closes a disconnected Telnet tab, as before. While the session is connected, auto-trigger macros are sent as before.
+
 ## [2.8.327] — 2026-12-03
 
 ### Fixed

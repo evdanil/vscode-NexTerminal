@@ -515,6 +515,104 @@ describe("TelnetPty — input handling", () => {
   });
 });
 
+/**
+ * serverCommands delivers an auto-trigger macro as handleInput(text, "macro")
+ * from MacroAutoTrigger's setTimeout(0), i.e. after the output it matched. In a
+ * disconnected tab a key press closes the tab; a macro must not count as one
+ * (issue #366, the Telnet twin of #364).
+ */
+describe("TelnetPty — auto-trigger macros", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useRealTimers();
+  });
+
+  /** An observer that answers a match the way MacroAutoTrigger does: on the next timer tick. */
+  function autoTriggerOn(h: Harness, pattern: RegExp, fired: string[]): void {
+    h.pty.addOutputObserver({
+      onOutput: (text) => {
+        if (!pattern.test(text)) return;
+        setTimeout(() => {
+          fired.push(text);
+          h.pty.handleInput("reply\r", "macro");
+        }, 0);
+      },
+      pauseIntervalMacros: () => {},
+      dispose: () => {}
+    });
+  }
+
+  // ⊘ A fix that drops every "macro" input would silence auto-triggers on a
+  // live session too.
+  it("sends a macro to a connected session like a keystroke, NVT newline included", () => {
+    const h = harness();
+    h.pty.open();
+    h.fake.emitConnect();
+    h.fake.writes.length = 0;
+
+    h.pty.handleInput("show ver\r", "macro");
+    expect(Buffer.concat(h.fake.writes).toString("utf8")).toBe("show ver\r\n");
+  });
+
+  // ⊘ A macro branch placed ahead of the input-lock check would let an
+  // auto-trigger type into a session a script has locked.
+  it("sends nothing for a macro while a script holds the input lock", () => {
+    const h = harness();
+    h.pty.open();
+    h.fake.emitConnect();
+    h.pty.setInputBlocked(true);
+    h.fake.writes.length = 0;
+
+    h.pty.handleInput("x\r", "macro");
+    expect(h.fake.writes).toHaveLength(0);
+  });
+
+  // ⊘ #366: a macro for the device's parting banner, written after the remote
+  // closed, was taken as the key press that closes the tab, losing the
+  // disconnect notice and the scrollback.
+  it("drops a macro for output that arrived just before the remote closed: the tab stays open until a real key press", async () => {
+    const h = harness();
+    const fired: string[] = [];
+    autoTriggerOn(h, /Goodbye/, fired);
+    const closed = vi.fn();
+    h.pty.onDidClose(closed);
+    h.pty.open();
+    h.fake.emitConnect();
+    h.fake.writes.length = 0;
+
+    h.fake.emitData(Buffer.from("Goodbye\r\n"));
+    h.fake.emitClose();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expect(fired).toEqual(["Goodbye\r\n"]);
+    expect(closed).not.toHaveBeenCalled();
+    expect(h.callbacks.onSessionClosed).not.toHaveBeenCalled();
+    expect(h.fake.writes).toHaveLength(0);
+    expect(rendered(h)).toContain("Press any key to close");
+
+    h.pty.handleInput("x");
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  // ⊘ A guard keyed on `disconnected` alone. No output reaches observers before
+  // the connect, so no trigger can match there today; the failed-connect tab
+  // shares the press-any-key path and must not depend on that staying true.
+  it("drops a macro after a failed connect, and still closes on a real key press", () => {
+    const h = harness();
+    h.pty.open();
+    h.fake.emitError(new Error("ECONNREFUSED"));
+    const closed = vi.fn();
+    h.pty.onDidClose(closed);
+
+    h.pty.handleInput("reply\r", "macro");
+    expect(closed).not.toHaveBeenCalled();
+    expect(h.fake.writes).toHaveLength(0);
+
+    h.pty.handleInput("q");
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("TelnetPty — SessionPtyHandle parity", () => {
   beforeEach(() => {
     vi.clearAllMocks();
