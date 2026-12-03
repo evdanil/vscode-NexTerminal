@@ -5,6 +5,7 @@
 ### Fixed
 
 - **A Smart Follow session is no longer disturbed by a late write failure from a port connection it has already lost (#367).** If a port was lost while text you typed, or a macro sent, was still being written to it, that write could fail only later. If Smart Follow had reattached by then, to the same port or a replacement, the failure disconnected the new, working connection ("Port … disconnected. Smart Follow is waiting…") and started another reattach, or printed a `[Nexus Serial Error]` notice under the new connection's output as if it had failed. If Smart Follow was still waiting for the port, the failure repeated the disconnect message or printed that notice after it. A write that fails on an earlier connection is now only logged. A write that fails on the current connection still disconnects it or shows the notice, as before.
+- **An auto-trigger macro that fires after a Telnet session ends no longer closes the tab (#366).** A trigger matching a banner or prompt the device printed just before hanging up used to close the tab, taking the disconnect notice and the scrollback with it. Input you send yourself (typing, a paste, or a macro you run) still closes a disconnected Telnet tab, as before. While the session is connected, auto-trigger macros are sent as before.
 
 ## [2.8.327] — 2026-12-03
 

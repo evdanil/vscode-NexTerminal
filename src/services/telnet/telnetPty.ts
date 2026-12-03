@@ -168,7 +168,13 @@ export class TelnetPty implements vscode.Pseudoterminal, vscode.Disposable {
     this.dispose();
   }
 
-  public handleInput(data: string): void {
+  /**
+   * `source` is "macro" for an auto-trigger macro (serverCommands' observer),
+   * "terminal" for everything VS Code delivers: keystrokes, pastes, and a
+   * manually run macro (`sendText` / `sendSequence`), which arrives here
+   * indistinguishable from typing.
+   */
+  public handleInput(data: string, source: "terminal" | "macro" = "terminal"): void {
     if (this.shuttingDown) {
       return;
     }
@@ -179,9 +185,15 @@ export class TelnetPty implements vscode.Pseudoterminal, vscode.Disposable {
     }
     if (this.connectFailed || this.disconnected) {
       // Nothing to reconnect to — telnet has no session to resume, so the
-      // press-any-key notice means exactly that (mirrors SerialPty). Reports the
-      // terminal generates itself (focus, mouse) are not a key press.
-      if (isTerminalGeneratedReport(data)) {
+      // press-any-key notice means exactly that (mirrors SerialPty). Only input
+      // the user sends through the terminal closes the tab: typing, a paste or
+      // a manually run macro. An auto-trigger macro is not that: it fires on
+      // a timer after the output it matched, which can be a banner or prompt
+      // the device printed on its way out, so it lands after the disconnect and
+      // would otherwise close the tab and take the notice and scrollback with
+      // it. Reports the terminal generates itself (focus, mouse) are not user
+      // input either.
+      if (source !== "terminal" || isTerminalGeneratedReport(data)) {
         return;
       }
       this.dispose();
