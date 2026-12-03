@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.327] — 2026-12-03
+
+### Fixed
+
+- **Local Shell and Local Server terminals no longer show replacement characters (�) when a multibyte UTF-8 character is split across two reads from the shell.** Accented letters, €, emoji and box-drawing characters now arrive intact in the terminal, scripts, auto-trigger macros and Copy All, and a non-ASCII error message from the local PTY helper is shown and logged intact. If the session ends while a character is still incomplete, its bytes show as a single � before the exit or error message instead of being lost.
+
 ## [2.8.326] — 2026-12-01
 
 ### Added
