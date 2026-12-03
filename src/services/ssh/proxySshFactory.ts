@@ -109,6 +109,83 @@ function jumpConnectionRoute(jumpConnection: SshConnection): string {
   return `ssh:${id}`;
 }
 
+/**
+ * Hands an established SOCKS socket on PAUSED, with every byte the target has
+ * sent so far still queued in it in arrival order, so ssh2 reads the server's
+ * identification line first.
+ *
+ * `socks` (2.8.7, and upstream still) ends its handshake by pausing the socket
+ * and resolving `createConnection`; then, on a setImmediate it queued while
+ * emitting `established`, it replays whatever it read past the SOCKS reply as a
+ * bare `socket.emit("data", surplus)` and calls `socket.resume()`. When the
+ * proxy's reply and the target's banner arrive in ONE TCP read — a fast or
+ * nearby proxy, or one that writes them together — that surplus IS the banner,
+ * and nothing listens yet: ssh2 attaches its listeners only after an async gap
+ * (vault reads, `buildConnectConfig`). The emit goes nowhere and the resume
+ * flushes anything else already buffered to no one; ssh2 then meets binary
+ * KEXINIT where it expects "SSH-2.0-…" and the login dies as "Timed out while
+ * waiting for handshake". Re-pausing after the resume (the old fix) only stopped
+ * LATER bytes from flowing away.
+ *
+ * So a collector listens from the moment `createConnection` resolves. This runs
+ * in that promise's continuation, a microtask, which Node runs before the check
+ * phase where the library's setImmediate fires. The library paused the socket
+ * before resolving, and adding a `data` listener to a paused stream does not
+ * start it flowing; the library's own emit and resume feed the collector. One
+ * setImmediate later — queued after the library's, and Node runs immediates in
+ * order — the socket is paused again, the collector removed, and what it took
+ * is put back at the FRONT of the stream with `unshift`, ahead of anything that
+ * arrived since. ssh2's `connect` pauses the socket, attaches `data` and resumes,
+ * so it reads the requeued bytes first. Where the library has no surplus to
+ * replay, the collector takes only what the resume flushed — bytes that are
+ * then in the stream once, not twice.
+ *
+ * The library has also removed its own `error` listener by now, so the window
+ * watches errors and the stream's end too. A tunnel that errors, ends or is
+ * destroyed DURING THIS WINDOW rejects as a proxy-stage failure (the same
+ * marker as a failed SOCKS handshake, so no alternate-host retry runs through
+ * the same proxy) rather than being handed on dead — and an ended stream could
+ * not take the requeued bytes anyway (`unshift` after `end` is an error).
+ * Every listener added here is removed before this returns or throws. After
+ * the window, `holdErrorsUntilOwned` takes over: an error, or a close, before
+ * ssh2 listens is held and replayed to ssh2's own `error` listener — the raw
+ * socket error, or "The proxy closed the tunnel before SSH started".
+ */
+async function takeOverEstablishedSocksSocket(socket: net.Socket, label: string): Promise<void> {
+  const received: Buffer[] = [];
+  let failure: string | undefined;
+  const closedEarly = "the tunnel closed before the SSH server's identification could be read";
+  const onData = (chunk: Buffer): void => {
+    received.push(chunk);
+  };
+  const onError = (error: Error): void => {
+    failure ??= error.message;
+  };
+  const onEnd = (): void => {
+    failure ??= closedEarly;
+  };
+  socket.on("data", onData);
+  socket.on("error", onError);
+  // No `close` listener: a net.Socket emits `close` from its handle's close
+  // callback, which libuv runs after the check phase this window ends in. A
+  // socket destroyed without an error is caught by the `destroyed` test below.
+  socket.on("end", onEnd);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  socket.pause();
+  socket.removeListener("data", onData);
+  socket.removeListener("error", onError);
+  socket.removeListener("end", onEnd);
+  if (failure === undefined && socket.destroyed) failure = closedEarly;
+
+  if (failure !== undefined) {
+    socket.destroy();
+    throw new Error(`Proxy connection failed (${label}): ${failure}`);
+  }
+  if (received.length > 0) {
+    socket.unshift(received.length === 1 ? received[0] : Buffer.concat(received));
+  }
+}
+
 function normalizeProxyTimeoutMs(timeoutMs: number): number {
   return normalizeBoundedNumber(timeoutMs, 60_000, 5_000, 300_000);
 }
@@ -374,7 +451,7 @@ export class ProxySshFactory implements ContextAwareSshFactory {
       // Pause the tunnel stream to prevent the target's SSH banner from being
       // lost during the async gap before ssh2 attaches its data listeners
       // (vault password lookup, buildConnectConfig, etc.).
-      // Same banner-loss issue as the SOCKS5 fix below (see connectViaSocks5).
+      // (A SOCKS5 socket needs more: see takeOverEstablishedSocksSocket.)
       s.pause();
       return s;
     };
@@ -466,14 +543,10 @@ export class ProxySshFactory implements ContextAwareSshFactory {
         throw new Error(`Proxy connection failed (socks5 ${proxy.host}:${proxy.port}): ${detail}`);
       }
 
-      // The socks library schedules setImmediate(() => socket.resume()) after the
-      // SOCKS5 handshake completes. If there's any async gap before ssh2 takes the
-      // socket (e.g., password lookup from SecretStorage), the premature resume causes
-      // the SSH server's banner data to be lost — no data listeners are attached yet,
-      // so flowing data is discarded, leading to "Timed out while waiting for handshake".
-      // Fix: wait for the deferred resume to fire, then re-pause so ssh2 can take over.
-      await new Promise<void>((r) => setImmediate(r));
-      socket.pause();
+      await takeOverEstablishedSocksSocket(socket, `socks5 ${proxy.host}:${proxy.port}`);
+      // `socks` removed its own `error` listener when its handshake ended, and
+      // ssh2 attaches one only after the login's async work.
+      holdErrorsUntilOwned(socket);
 
       lastSock = socket;
       return socket;
