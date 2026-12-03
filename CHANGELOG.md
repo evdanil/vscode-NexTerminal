@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.327] — 2026-12-03
+
+### Fixed
+
+- **SSH terminals no longer show replacement characters (�) when a multibyte UTF-8 character is split across two network reads.** Accented letters, €, emoji and box-drawing characters now arrive intact in the terminal, the session transcript, the output log, scripts, auto-trigger macros and Copy All. If a connection drops in the middle of a character, the incomplete bytes show as a single � before the disconnect banner and never corrupt the first output after reconnecting with R.
+- **Follow Terminal Directory and SFTP auto-refresh no longer miss a change in a directory whose name contains non-ASCII characters** when the name arrives split across two reads from the remote `inotifywait`; the real path is refreshed instead of a garbled one.
+
 ## [2.8.326] — 2026-12-01
 
 ### Added
