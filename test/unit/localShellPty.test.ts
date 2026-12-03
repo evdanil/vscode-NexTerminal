@@ -460,3 +460,280 @@ describe("LocalShellPty", () => {
     expect(sidecar.stdinWrites.length).toBe(before);
   });
 });
+
+/**
+ * The sidecar base64-encodes each raw PTY read, and its protocol pipes are read
+ * in whatever chunks the OS delivers, so neither boundary follows characters.
+ * Each test names the wrong implementation it was run against and fails on.
+ */
+describe("LocalShellPty UTF-8 decoding across frame and pipe boundaries", () => {
+  const REPLACEMENT = "�";
+  const EURO = Buffer.from("€", "utf8");
+
+  function harness(options: { highlighter?: unknown; outputChannel?: { appendLine(value: string): void } } = {}) {
+    const child = new FakeSidecar();
+    const observer = { onOutput: vi.fn((_text: string) => {}), pauseIntervalMacros: vi.fn(), dispose: vi.fn() };
+    const pty = new LocalShellPty({
+      sidecarPath: "/native/local-pty",
+      shellPath: "/bin/bash",
+      shellArgs: [],
+      terminalName: "Nexus Local Shell: Bash",
+      spawnSidecar: () => child,
+      highlighter: options.highlighter as any,
+      outputChannel: options.outputChannel
+    });
+    const writes: string[] = [];
+    pty.onDidWrite((text) => writes.push(text));
+    pty.addOutputObserver(observer);
+    const observed = (): string => (observer.onOutput.mock.calls as string[][]).map(([text]) => text).join("");
+    const start = (ready = true): void => {
+      pty.open({ rows: 24, columns: 80 });
+      if (ready) child.emitStdout({ type: "ready" });
+    };
+    return { child, pty, observer, writes, observed, start };
+  }
+
+  function emitBytes(child: FakeSidecar, bytes: Buffer): void {
+    child.emitStdout({ type: "data", data: bytes.toString("base64") });
+  }
+
+  /**
+   * Holds everything pushed until flushed, like the real stream between flush
+   * periods, so a tail pushed after the flush is visibly stranded.
+   */
+  function bufferingHighlighter(events: string[]) {
+    let buffered = "";
+    return {
+      createStream: (emit: (text: string) => void) => ({
+        push: (text: string) => {
+          events.push(`push:${text}`);
+          buffered += text;
+        },
+        flush: () => {
+          events.push("flush");
+          if (buffered) {
+            emit(`[hl]${buffered}`);
+            buffered = "";
+          }
+        },
+        dispose: () => undefined
+      })
+    };
+  }
+
+  // Kills: the original per-frame `Buffer.toString("utf8")` decode.
+  it.each([
+    { label: "2-byte é", char: "é" },
+    { label: "3-byte €", char: "€" },
+    { label: "4-byte 😀", char: "😀" }
+  ])("reassembles a $label split across two data frames at every byte offset", ({ char }) => {
+    const text = `a${char}b`;
+    const bytes = Buffer.from(text, "utf8");
+    for (let cut = 1; cut < bytes.length; cut++) {
+      const h = harness();
+      h.start();
+      emitBytes(h.child, bytes.subarray(0, cut));
+      emitBytes(h.child, bytes.subarray(cut));
+
+      expect(h.writes.join(""), `cut at byte ${cut}`).toBe(text);
+      expect(h.observed(), `cut at byte ${cut}`).toBe(text);
+    }
+  });
+
+  // Kills: the per-frame decode, and dropping the early return for a frame that
+  // only starts a character (observers and the terminal then get "" chunks).
+  it("reassembles 2-, 3- and 4-byte characters delivered one byte per frame, without empty chunks", () => {
+    const text = "é€😀 ok";
+    const h = harness();
+    h.start();
+    for (const byte of Buffer.from(text, "utf8")) {
+      emitBytes(h.child, Buffer.from([byte]));
+    }
+
+    expect(h.writes.join("")).toBe(text);
+    expect(h.observed()).toBe(text);
+    expect(h.writes.every((chunk) => chunk.length > 0)).toBe(true);
+    expect((h.observer.onOutput.mock.calls as string[][]).every(([chunk]) => chunk.length > 0)).toBe(true);
+  });
+
+  // Kills: no flush at exit; the flush after the interval-macro pause; the flush
+  // after the highlighter flush (the tail is stranded in the highlighter); and
+  // the flush before `state` changes (the observer's reply reaches the shell).
+  it("ends the decoder at shell exit before the macro pause and the highlighter flush, with the shell no longer writable", () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      const h = harness({ highlighter: bufferingHighlighter(events) });
+      h.observer.onOutput.mockImplementation((text: string) => {
+        events.push(`out:${text}`);
+        // A macro or script answering the truncated output.
+        if (text.includes(REPLACEMENT)) h.pty.writeProgrammatic("y\n");
+      });
+      h.observer.pauseIntervalMacros.mockImplementation(() => events.push("pause"));
+      h.pty.onDidWrite((text) => events.push(`write:${text}`));
+      h.pty.onDidClose((code) => events.push(`close:${code}`));
+
+      h.start();
+      vi.advanceTimersByTime(5_001);
+      emitBytes(h.child, Buffer.concat([Buffer.from("ok ", "utf8"), EURO.subarray(0, 2)]));
+      const stdinBeforeExit = h.child.stdinWrites.length;
+      h.child.emitStdout({ type: "exit", code: 0 });
+
+      expect(events).toEqual([
+        "out:ok ",
+        "push:ok ",
+        `out:${REPLACEMENT}`,
+        `push:${REPLACEMENT}`,
+        "pause",
+        "flush",
+        `write:[hl]ok ${REPLACEMENT}`,
+        "close:0"
+      ]);
+      expect(h.child.stdinWrites).toHaveLength(stdinBeforeExit);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Kills: no flush on these paths, and a flush placed after the highlighter
+  // flush (the tail is stranded behind the banner) or after the macro pause.
+  it.each([
+    {
+      label: "an early shell exit",
+      ready: true,
+      end: (h: ReturnType<typeof harness>) => h.child.emitStdout({ type: "exit", code: 2 }),
+      banner: "Shell exited shortly after startup"
+    },
+    {
+      label: "an error frame",
+      ready: true,
+      end: (h: ReturnType<typeof harness>) => h.child.emitStdout({ type: "error", message: "boom" }),
+      banner: "[Nexus Local Shell Error] boom"
+    },
+    {
+      label: "the sidecar process failing",
+      ready: true,
+      end: (h: ReturnType<typeof harness>) => h.child.emit("error", new Error("pipe broke")),
+      banner: "[Nexus Local Shell Error] pipe broke"
+    },
+    {
+      // The sidecar's PTY reader thread can emit output before its ready frame.
+      label: "the sidecar exiting before ready",
+      ready: false,
+      end: (h: ReturnType<typeof harness>) => h.child.emit("exit", 1, null),
+      banner: "exited before startup completed"
+    },
+    {
+      label: "extension shutdown",
+      ready: true,
+      end: (h: ReturnType<typeof harness>) => h.pty.markShuttingDown("Extension host is shutting down."),
+      banner: "Extension host is shutting down."
+    }
+  ])("shows a sequence cut off by $label as one U+FFFD ahead of the banner and the macro pause", ({ ready, end, banner }) => {
+    const events: string[] = [];
+    const h = harness({ highlighter: bufferingHighlighter(events) });
+    h.observer.onOutput.mockImplementation((text: string) => events.push(`out:${text}`));
+    h.observer.pauseIntervalMacros.mockImplementation(() => events.push("pause"));
+
+    h.start(ready);
+    emitBytes(h.child, Buffer.concat([Buffer.from("ok ", "utf8"), EURO.subarray(0, 2)]));
+    end(h);
+
+    expect(h.observed()).toBe(`ok ${REPLACEMENT}`);
+    // The tail leaves the highlighter with the output it followed, before the banner.
+    expect(h.writes[0]).toBe(`[hl]ok ${REPLACEMENT}`);
+    expect(h.writes.slice(1).join("")).toContain(banner);
+    expect(h.writes.join("").split(REPLACEMENT)).toHaveLength(2);
+    expect(events.indexOf("pause")).toBeGreaterThan(events.indexOf(`out:${REPLACEMENT}`));
+  });
+
+  // Kills: discarding the decoder at the flush instead of reusing it. The sidecar's
+  // PTY reader and exit watcher are separate threads, so output can follow the
+  // exit frame, and the tab kept open after an early exit already showed it.
+  it("keeps rendering output that arrives after an early-exit frame", () => {
+    const h = harness();
+    h.start();
+    emitBytes(h.child, EURO.subarray(0, 1));
+    h.child.emitStdout({ type: "exit", code: 2 });
+    emitBytes(h.child, Buffer.from("bash: zé: command not found\n", "utf8"));
+
+    expect(h.writes[h.writes.length - 1]).toBe("bash: zé: command not found\n");
+  });
+
+  // Kills: flushing (rather than dropping) the held bytes in dispose.
+  it("drops a held partial character when the user closes the tab", () => {
+    const h = harness();
+    h.start();
+    emitBytes(h.child, Buffer.concat([Buffer.from("ok ", "utf8"), EURO.subarray(0, 2)]));
+    h.pty.close();
+    emitBytes(h.child, EURO.subarray(2));
+
+    expect(h.writes).toEqual(["ok "]);
+    expect(h.observed()).toBe("ok ");
+    expect(h.observer.dispose).toHaveBeenCalledOnce();
+  });
+
+  // Kills: one decoder shared by every LocalShellPty. A reopened profile or a
+  // Local Server restart is a new instance, so it must never inherit bytes held
+  // for another shell, live or closed.
+  it("never carries bytes held for one shell into another shell's output", () => {
+    const first = harness();
+    first.start();
+    emitBytes(first.child, EURO.subarray(0, 2));
+
+    const second = harness();
+    second.start();
+    emitBytes(second.child, Buffer.from("ok", "utf8"));
+    expect(second.writes).toEqual(["ok"]);
+
+    emitBytes(first.child, EURO.subarray(2));
+    expect(first.writes).toEqual(["€"]);
+
+    emitBytes(first.child, EURO.subarray(0, 1));
+    first.pty.close();
+    const restarted = harness();
+    restarted.start();
+    emitBytes(restarted.child, Buffer.from("next", "utf8"));
+    expect(restarted.writes).toEqual(["next"]);
+  });
+
+  // Kills: decoding each stdout pipe chunk on its own.
+  it("keeps a non-ASCII error message intact when its frame is split across stdout reads", () => {
+    const message = "failed to spawn shell /home/zoë/bin/zsh: Accès refusé €😀";
+    const line = Buffer.from(`${JSON.stringify({ type: "error", message })}\n`, "utf8");
+    for (let cut = 1; cut < line.length; cut++) {
+      const outputChannel = { appendLine: vi.fn() };
+      const h = harness({ outputChannel });
+      h.start(false);
+      h.child.stdout.emit("data", line.subarray(0, cut));
+      h.child.stdout.emit("data", line.subarray(cut));
+
+      expect(h.writes.join(""), `cut at byte ${cut}`).toContain(`[Nexus Local Shell Error] ${message}\r\n`);
+      expect(outputChannel.appendLine).toHaveBeenCalledWith(expect.stringContaining(message));
+    }
+  });
+
+  // Kills: decoding each stderr pipe chunk on its own.
+  it("logs sidecar stderr intact when a character is split across reads", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const text = "thread 'main' panicked: répertoire";
+      const bytes = Buffer.from(text, "utf8");
+      const cut = bytes.indexOf(Buffer.from("é", "utf8")) + 1;
+      const outputChannel = { appendLine: vi.fn() };
+      const h = harness({ outputChannel });
+      h.start();
+      h.child.stderr.emit("data", bytes.subarray(0, cut));
+      h.child.stderr.emit("data", bytes.subarray(cut));
+
+      const logged = (outputChannel.appendLine.mock.calls as string[][])
+        .map(([entry]) => entry)
+        .filter((entry) => entry.includes("stderr: "))
+        .map((entry) => entry.slice(entry.indexOf("stderr: ") + "stderr: ".length))
+        .join("");
+      expect(logged).toBe(text);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
