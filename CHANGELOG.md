@@ -14,6 +14,10 @@
 - **Standard Serial and Smart Follow sessions no longer show replacement characters (�) when a multibyte UTF-8 character arrives split across two serial reads.** Output is now decoded across reads, so the terminal, session transcript, output log, scripts, auto-trigger macros and Copy All all receive the whole character. If the port is lost mid-character, the incomplete bytes appear as one � just before the disconnect message, and a Smart Follow reattach never inherits them.
 - **An auto-trigger macro that fires after a Standard Serial port is lost no longer closes the tab**; only a key press does.
 
+### Security
+
+- **Importing a crafted SecureCRT session file can no longer stall the extension host.** `fast-xml-parser` (5.12.0 → 5.12.1), which checks a SecureCRT XML export before Nexus imports it, fixes a moderate denial of service in its attribute scanner (GHSA-7cfw-w2rf-f3jc): a long run of spaces before a stray `=` inside a tag was rescanned on every step, so checking took time proportional to the square of its length. An 80 KB file of that shape took about 16 seconds to check on 5.12.0, during which every Nexus terminal and command waited; on 5.12.1 it takes milliseconds. Earlier versions were also slow on this input. This corrects the 2.8.318 entry, which said the 5.12.0 update replaced the validator's attribute regex with a linear scanner: the new scanner was not linear for this input. Only a file you choose to import reaches it.
+
 ## [2.8.326] — 2026-12-01
 
 ### Added
