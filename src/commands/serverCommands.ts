@@ -1297,7 +1297,9 @@ async function connectTelnetServer(
       let terminalRef: vscode.Terminal | undefined;
       let ptyRef: TelnetPty | undefined;
       const triggerObserver = ctx.macroAutoTrigger.createObserver(
-        (text) => ptyRef?.handleInput(text),
+        // "macro", not a key press: a trigger can fire after the device hung
+        // up, and a disconnected tab closes on any key press (TelnetPty).
+        (text) => ptyRef?.handleInput(text, "macro"),
         () => terminalRef !== undefined && vscode.window.activeTerminal === terminalRef,
         undefined,
         server.id
