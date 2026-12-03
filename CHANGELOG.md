@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.327] — 2026-12-03
+
+### Fixed
+
+- **Port forwarding closes each forwarded connection at both ends together without cutting off data still in flight.** A client that resets or drops its connection now closes its forwarding channel at once, leaving other clients on the same shared connection running, and a channel the SSH server closes no longer leaves the client's connection half-open or blocks Stop. A connection closed normally is no longer cut short: Nexus keeps forwarding what the client sent while the server keeps accepting it, and gives up only after 2 minutes in which the server accepts nothing. It keeps sending the client what the server sent until the client hangs up, or for 30 seconds once nothing more can be sent. In isolated mode the client's SSH connection stays open until the server confirms the channel closed (at most 2 more minutes), and closes as soon as the server closes the channel. Applies to local, dynamic (SOCKS5) and reverse forwarding.
+
 ## [2.8.326] — 2026-12-01
 
 ### Added
