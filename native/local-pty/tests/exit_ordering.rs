@@ -193,7 +193,7 @@ fn exit_is_sent_while_a_background_process_holds_the_pty_open() {
 
     let exit_after = exit_after.expect("no exit frame while a background process held the PTY open");
     assert!(
-        exit_after < Duration::from_secs(5),
+        exit_after < Duration::from_secs(2),
         "exit took {exit_after:?} while a background process held the PTY open"
     );
     assert!(matches!(frames.last(), Some(Frame::Exit(0))), "{frames:?}");

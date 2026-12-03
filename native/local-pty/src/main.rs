@@ -210,12 +210,20 @@ struct ReaderProgress {
     /// written its last frame: that is how the watcher learns the output is
     /// complete.
     activity: Receiver<()>,
-    /// True while the reader holds output it has read from the PTY but not yet
-    /// finished writing. A reader blocked on a full stdout pipe (the extension
-    /// host is busy and not draining it) sends no activity, but it is not idle.
+    /// True while a frame is being written: set once the reader has read the
+    /// output and passed the exit gate, cleared after the frame's signal is
+    /// sent. A reader blocked on a full stdout pipe (the extension host is busy
+    /// and not draining it) sends no activity, but it is not idle. A reader
+    /// parked at the exit gate is holding output with the flag clear, which is
+    /// harmless: the gate is closed only after the drain wait, the one reader
+    /// of this flag, has ended.
     forwarding: Arc<AtomicBool>,
     /// Lets the watcher write `exit` past a reader that keeps forwarding.
     exit_gate: Arc<ExitGate>,
+    /// Test-only: runs between a window's timeout and the check of
+    /// `forwarding`, to widen the race that check has to survive.
+    #[cfg(test)]
+    before_idle_check: Option<Box<dyn Fn() + Send>>,
 }
 
 /// Gives the `exit` frame its turn at the stdout lock. std's Mutex is not
@@ -226,15 +234,30 @@ struct ReaderProgress {
 /// until `exit` is written (one that started just before can still go first).
 #[derive(Default)]
 struct ExitGate {
-    pending: AtomicBool,
-    written: AtomicBool,
+    closed: AtomicBool,
 }
 
 impl ExitGate {
-    fn wait_while_exit_pending(&self) {
-        while self.pending.load(Ordering::SeqCst) && !self.written.load(Ordering::SeqCst) {
+    /// Closes the gate until the returned guard is dropped. A guard rather than
+    /// a second call, so the gate reopens even if writing `exit` panics: a gate
+    /// left closed would park the reader for good.
+    fn close_for_exit(&self) -> ExitGateGuard<'_> {
+        self.closed.store(true, Ordering::SeqCst);
+        ExitGateGuard(self)
+    }
+
+    fn wait_while_closed(&self) {
+        while self.closed.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+struct ExitGateGuard<'a>(&'a ExitGate);
+
+impl Drop for ExitGateGuard<'_> {
+    fn drop(&mut self) {
+        self.0.closed.store(false, Ordering::SeqCst);
     }
 }
 
@@ -258,13 +281,13 @@ where
             match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => {
-                    reader_exit_gate.wait_while_exit_pending();
+                    reader_exit_gate.wait_while_closed();
                     reader_forwarding.store(true, Ordering::SeqCst);
                     let data = BASE64.encode(&buffer[..count]);
                     let _ = emit_frame(&out, &OutputFrame::Data { data: &data });
-                    // Signal before clearing the flag, so a watcher whose
-                    // window ends between the two still sees either the
-                    // signal or the flag.
+                    // Signal before clearing the flag: a watcher that finds
+                    // the flag clear after its window timed out then finds
+                    // this signal in the channel (wait_for_output_drain).
                     let _ = activity.try_send(());
                     reader_forwarding.store(false, Ordering::SeqCst);
                 }
@@ -279,6 +302,8 @@ where
         activity: activity_rx,
         forwarding,
         exit_gate,
+        #[cfg(test)]
+        before_idle_check: None,
     }
 }
 
@@ -297,9 +322,8 @@ where
     thread::spawn(move || {
         let code = wait_for_child();
         wait_for_output_drain(&reader, drain);
-        reader.exit_gate.pending.store(true, Ordering::SeqCst);
+        let _gate = reader.exit_gate.close_for_exit();
         let _ = emit_frame(&out, &OutputFrame::Exit { code });
-        reader.exit_gate.written.store(true, Ordering::SeqCst);
     })
 }
 
@@ -332,8 +356,26 @@ fn wait_for_output_drain(reader: &ReaderProgress, drain: OutputDrain) {
             // still being written, i.e. blocked on stdout. That window is not
             // charged (see EXIT_OUTPUT_DRAIN on `limit`).
             Err(RecvTimeoutError::Timeout) => {
-                if !reader.forwarding.load(Ordering::SeqCst) {
-                    return;
+                #[cfg(test)]
+                if let Some(hook) = &reader.before_idle_check {
+                    hook();
+                }
+                if reader.forwarding.load(Ordering::SeqCst) {
+                    continue;
+                }
+                // The flag is clear, but a frame stuck all window may have
+                // finished between the timeout and the load. The reader
+                // signals before it clears the flag, and the channel was
+                // empty at the timeout, so such a frame's signal is in the
+                // channel now: count it as output, not as quiet.
+                match reader.activity.try_recv() {
+                    Ok(()) => {
+                        budget = budget.saturating_sub(window_start.elapsed());
+                        if budget.is_zero() {
+                            return;
+                        }
+                    }
+                    Err(_) => return,
                 }
             }
         }
@@ -572,13 +614,25 @@ mod tests {
         drain: OutputDrain,
         give_up_after: Duration,
     ) -> (Arc<Mutex<Sink>>, Option<Duration>) {
+        run_session_with_hook(reader, sink, code, drain, give_up_after, None)
+    }
+
+    fn run_session_with_hook<R: Read + Send + 'static>(
+        reader: R,
+        sink: Sink,
+        code: u32,
+        drain: OutputDrain,
+        give_up_after: Duration,
+        before_idle_check: Option<Box<dyn Fn() + Send>>,
+    ) -> (Arc<Mutex<Sink>>, Option<Duration>) {
         let (exit_tx, exit_rx) = mpsc::channel();
         let out = Arc::new(Mutex::new(Sink {
             exit_written: Some(exit_tx),
             ..sink
         }));
         let started = Instant::now();
-        let progress = spawn_pty_reader(reader, Arc::clone(&out));
+        let mut progress = spawn_pty_reader(reader, Arc::clone(&out));
+        progress.before_idle_check = before_idle_check;
         let _watcher = spawn_exit_watcher(move || code, progress, Arc::clone(&out), drain);
         // A timed receive rather than a join, so a watcher that never sends
         // `exit` fails the test instead of hanging it.
@@ -653,15 +707,16 @@ mod tests {
 
     #[test]
     fn exit_frame_waits_for_a_reader_blocked_writing_to_a_full_pipe() {
-        // The first frame's write blocks for 900 ms, well past the 300 ms idle
-        // window, and the PTY still holds "two" behind it. A reader stuck on
-        // stdout is not idle: `exit` must still come after "two".
+        // The first frame's write blocks for 750 ms, well past the 300 ms idle
+        // window (and not on a window boundary), and the PTY still holds "two"
+        // behind it. A reader stuck on stdout is not idle: `exit` must still
+        // come after "two".
         let reader = ScriptedReader::new(vec![
             (Duration::ZERO, b"one"),
             (Duration::from_millis(50), b"two"),
         ]);
         let sink = Sink {
-            stall_first_flush: Some(Duration::from_millis(900)),
+            stall_first_flush: Some(Duration::from_millis(750)),
             ..Sink::default()
         };
         let (out, exit_after) =
@@ -703,6 +758,79 @@ mod tests {
                 Seen::Data(b"two".to_vec()),
                 Seen::Exit(4),
             ]
+        );
+    }
+
+    #[test]
+    fn a_frame_finishing_between_the_timeout_and_the_flag_check_is_not_quiet() {
+        // The hook delays every check of `forwarding` by 200 ms after a window
+        // times out. Windows time out at 300 ms (flag set: "one" is stuck) and
+        // at 800 ms; "one" finishes at 900 ms, inside the second delay, so the
+        // check at 1000 ms finds the flag clear. Only the signal "one" left in
+        // the channel shows it was not quiet. "two" is read at 1200 ms and
+        // must still come before `exit`.
+        let reader = ScriptedReader::new(vec![
+            (Duration::ZERO, b"one"),
+            (Duration::from_millis(300), b"two"),
+        ]);
+        let sink = Sink {
+            stall_first_flush: Some(Duration::from_millis(900)),
+            ..Sink::default()
+        };
+        let (out, exit_after) = run_session_with_hook(
+            reader,
+            sink,
+            6,
+            drain(300, 5_000, 10_000),
+            Duration::from_secs(5),
+            Some(Box::new(|| thread::sleep(Duration::from_millis(200)))),
+        );
+
+        assert!(exit_after.is_some(), "exit frame was never sent");
+        assert_eq!(
+            frames(&out),
+            vec![
+                Seen::Data(b"one".to_vec()),
+                Seen::Data(b"two".to_vec()),
+                Seen::Exit(6),
+            ]
+        );
+    }
+
+    #[test]
+    fn output_after_the_exit_frame_still_flows() {
+        // Output every 20 ms never stops, so the 500 ms budget ends the wait
+        // and `exit` is written in the middle of it. Every write takes 30 ms,
+        // so the reader reaches the exit gate while `exit` is being written
+        // and is held there. It must then go on forwarding: late output still
+        // reaches the extension, after `exit`.
+        let (release, endless) = mpsc::channel();
+        let sink = Sink {
+            stall_every_flush: Some(Duration::from_millis(30)),
+            ..Sink::default()
+        };
+        let (out, exit_after) = run_session_into(
+            EndlessReader {
+                interval: Duration::from_millis(20),
+                release: endless,
+            },
+            sink,
+            0,
+            drain(200, 500, 10_000),
+            Duration::from_secs(3),
+        );
+        assert!(exit_after.is_some(), "exit frame was never sent");
+        thread::sleep(Duration::from_millis(500));
+        drop(release);
+
+        let seen = frames(&out);
+        let exit_at = seen
+            .iter()
+            .position(|frame| *frame == Seen::Exit(0))
+            .expect("exit frame missing");
+        assert!(
+            seen[exit_at + 1..].iter().any(|frame| matches!(frame, Seen::Data(_))),
+            "no output followed the exit frame in 500 ms"
         );
     }
 
