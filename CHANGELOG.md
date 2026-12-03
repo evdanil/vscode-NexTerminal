@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.327] — 2026-12-03
+
+### Fixed
+
+- **Standard Serial and Smart Follow sessions no longer show replacement characters (�) when a multibyte UTF-8 character arrives split across two serial reads.** Output is now decoded across reads, so the terminal, session transcript, output log, scripts, auto-trigger macros and Copy All all receive the whole character. If the port is lost mid-character, the incomplete bytes appear as one � just before the disconnect message, and a Smart Follow reattach never inherits them.
+- **An auto-trigger macro that fires after a Standard Serial port is lost no longer closes the tab**; only a key press does.
+
 ## [2.8.326] — 2026-12-01
 
 ### Added
