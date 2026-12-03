@@ -11,6 +11,7 @@ import { normalizeBoundedNumber } from "../../utils/helpers";
 import { isFatalToSshConnection } from "../ssh/channelErrors";
 import type { SshConnection, SshFactory } from "../ssh/contracts";
 import { getSshNetworkRoute, networkRouteIdentity, networkRoutesOverlap, type NetworkRouteIdentity } from "../ssh/sshNetworkRoute";
+import { joinStreams } from "./joinStreams";
 import { handleSocks5Handshake, sendSocks5Failure, sendSocks5Success, Socks5HandshakeAbortedError } from "./socks5";
 
 export type TunnelEvent =
@@ -167,7 +168,10 @@ interface TunnelClient {
    * false, having disposed the connection already, when the client is gone.
    */
   own(connection: SshConnection): boolean;
-  /** Forgets the client and disposes the connection it owns. Idempotent. */
+  /**
+   * Disposes the connection the client owns. Idempotent. The socket stays
+   * tracked until it has actually closed.
+   */
   release(): void;
 }
 
@@ -190,7 +194,6 @@ function trackClient(runtime: ActiveTunnelRuntime, socket: net.Socket): TunnelCl
       return;
     }
     released = true;
-    runtime.sockets.delete(socket);
     if (owned) {
       runtime.sshConnections.delete(owned);
       owned.dispose();
@@ -198,6 +201,11 @@ function trackClient(runtime: ActiveTunnelRuntime, socket: net.Socket): TunnelCl
   };
   socket.on("error", release);
   socket.on("close", release);
+  // Tracked until it is actually closed, not until it is released: a socket
+  // whose channel has gone may still be flushing its last bytes to the client,
+  // and stop() must still be able to reach it — the listener cannot close
+  // around a socket it was never told to destroy.
+  socket.once("close", () => runtime.sockets.delete(socket));
   return {
     gone,
     own(connection) {
@@ -517,8 +525,7 @@ export class TunnelManager {
       remoteStream.on("error", client.release);
       remoteStream.on("close", client.release);
 
-      socket.pipe(remoteStream);
-      remoteStream.pipe(socket);
+      joinStreams(socket, remoteStream);
     } catch (error) {
       // Only a dead transport justifies tearing down the shared connection. A
       // channel-open refusal means the remote could not reach THIS destination;
@@ -992,24 +999,8 @@ export class TunnelManager {
       this.scheduleTrafficEmit(activeTunnelId, runtime);
     });
 
-    let cleaned = false;
-    const cleanup = (): void => {
-      if (cleaned) {
-        return;
-      }
-      cleaned = true;
-      runtime.sockets.delete(localSocket);
-      localSocket.destroy();
-      remoteStream.destroy();
-    };
-
-    localSocket.on("error", cleanup);
-    localSocket.on("close", cleanup);
-    remoteStream.on("error", cleanup);
-    remoteStream.on("close", cleanup);
-
-    localSocket.pipe(remoteStream);
-    remoteStream.pipe(localSocket);
+    localSocket.once("close", () => runtime.sockets.delete(localSocket));
+    joinStreams(localSocket, remoteStream);
   }
 
   // ---------- Dynamic SOCKS5 proxy (-D) ----------
@@ -1105,8 +1096,7 @@ export class TunnelManager {
       remoteStream.on("error", client.release);
       remoteStream.on("close", client.release);
 
-      socket.pipe(remoteStream);
-      remoteStream.pipe(socket);
+      joinStreams(socket, remoteStream);
     } catch (error) {
       if (error instanceof Socks5HandshakeAbortedError) {
         socket.destroy();
