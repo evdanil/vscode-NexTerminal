@@ -225,7 +225,7 @@ describe("connectServer — server removed while progress is pending", () => {
   });
 });
 
-describe("connectServer — Telnet auto-trigger macros", () => {
+describe("connectServer — auto-trigger macros", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -252,6 +252,25 @@ describe("connectServer — Telnet auto-trigger macros", () => {
     send("show ver\r");
 
     expect(handleInput).toHaveBeenCalledExactlyOnceWith("show ver\r", "macro");
+  });
+
+  it("tags the SSH observer's auto-trigger output before delivering it to the pty", async () => {
+    vi.mocked(vscode.window.withProgress).mockImplementation(async (_options, task) =>
+      task({ report: vi.fn() }, { isCancellationRequested: false, onCancellationRequested: vi.fn() })
+    );
+    const server = makeServer({ protocol: "ssh" });
+    const { ctx } = setupHarness({ profiles: [], activeTunnels: [], servers: [server] });
+    const createObserver = vi.mocked(ctx.macroAutoTrigger.createObserver);
+    const handleInput = vi.fn();
+    vi.mocked(SshPty).mockImplementationOnce(function () {
+      return { addOutputObserver: mockAddOutputObserver, handleInput } as unknown as SshPty;
+    });
+
+    await connectServer(ctx, server.id);
+    const [[send]] = createObserver.mock.calls;
+    send("\r");
+
+    expect(handleInput).toHaveBeenCalledExactlyOnceWith("\r", "macro");
   });
 });
 

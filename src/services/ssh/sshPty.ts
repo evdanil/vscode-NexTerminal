@@ -153,13 +153,19 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     this.dispose();
   }
 
-  public handleInput(data: string): void {
+  /** Typing, pastes, and manually run macros all arrive through VS Code's terminal input. */
+  public handleInput(data: string, source: "terminal" | "macro" = "terminal"): void {
     if (this.shuttingDown) {
       return;
     }
     if (this.observerHub.isInputBlocked) {
       const notice = this.observerHub.consumeLockedNotice();
       if (notice) this.writeEmitter.fire(notice);
+      return;
+    }
+    // A trigger can fire after the connection that produced its match has
+    // closed. Preserve the tab so the user can read the notice and scrollback.
+    if (source === "macro" && (this.connectFailed || this.disconnected)) {
       return;
     }
     if (this.connectFailed) {
