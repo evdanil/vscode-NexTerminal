@@ -135,11 +135,11 @@ fn request_with(mac: &[u8], xid: u32, wanted: Ipv4Addr, server: Ipv4Addr) -> Vec
         .build()
 }
 
-/// Waits until the engine's lease table satisfies `predicate`.
+/// Waits until the engine's runtime snapshot satisfies `predicate`.
 fn await_runtime(
     engine: &Engine,
     what: &str,
-    predicate: impl Fn(&RuntimeSnapshot) -> bool,
+    mut predicate: impl FnMut(&RuntimeSnapshot) -> bool,
 ) -> RuntimeSnapshot {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut last = None;
@@ -335,12 +335,25 @@ fn a_flood_of_malformed_datagrams_leaves_the_service_answering() {
         send(&client, &packet[..cut], port);
     }
 
-    // And now a legitimate client, after all of that.
-    send(&client, &discover(&MAC_A), port);
-    let leases = await_leases(&engine, "the service to still be serving", |l| !l.is_empty());
-    assert_eq!(leases[0].ip, ip("10.0.0.10"));
+    // The first DISCOVER can be dropped with the flood. Retransmit the same
+    // exchange within the existing deadline so the client can get an offer
+    // once there is room in the receive queue.
+    let packet = discover(&MAC_A);
+    send(&client, &packet, port);
+    let mut last_discover = Instant::now();
+    let runtime = await_runtime(&engine, "the service to still be serving", |runtime| {
+        if !runtime.leases.is_empty() {
+            return true;
+        }
+        if last_discover.elapsed() >= Duration::from_millis(100) {
+            send(&client, &packet, port);
+            last_discover = Instant::now();
+        }
+        false
+    });
+    assert_eq!(runtime.leases[0].ip, ip("10.0.0.10"));
 
-    let counters = engine.runtime().expect("the loop is alive").counters;
+    let counters = runtime.counters;
     // The point of this test is the assertion above: after the flood, a real
     // client is still served. The counter is corroboration — that the garbage
     // was processed and classified rather than crashing the loop — and it
@@ -354,7 +367,7 @@ fn a_flood_of_malformed_datagrams_leaves_the_service_answering() {
         "the flood must be classified, not dropped on the floor; got {}",
         counters.malformed_count
     );
-    assert_eq!(counters.discover_count, 1);
+    assert!(counters.discover_count >= 1);
 }
 
 #[test]
