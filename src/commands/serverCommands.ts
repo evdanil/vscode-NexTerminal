@@ -1492,7 +1492,7 @@ export async function connectServer(ctx: CommandContext, arg?: unknown, options:
       let terminalRef: vscode.Terminal | undefined;
       let ptyRef: SshPty | undefined;
       const triggerObserver = ctx.macroAutoTrigger.createObserver(
-        (text) => ptyRef?.handleInput(text),
+        (text) => ptyRef?.handleInput(text, "macro"),
         () => terminalRef !== undefined && vscode.window.activeTerminal === terminalRef,
         undefined,
         server.id

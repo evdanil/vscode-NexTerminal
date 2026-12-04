@@ -2,6 +2,7 @@ import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerConfig } from "../../src/models/config";
 import { SshAgentUnavailableError } from "../../src/services/ssh/authErrors";
+import type { SshConnection } from "../../src/services/ssh/contracts";
 import { SshPty } from "../../src/services/ssh/sshPty";
 import { CLEAR_VISIBLE_SCREEN, RESET_INTERACTIVE_MODES as RESET_TERMINAL_MODES } from "../../src/services/terminal/terminalEscapes";
 
@@ -793,6 +794,61 @@ describe("SshPty", () => {
     pty.dispose();
   });
 
+  it.each([
+    { key: "\r", action: "close", opens: 1, closes: 1 },
+    { key: "r", action: "reconnect", opens: 2, closes: 0 },
+    { key: "R", action: "reconnect", opens: 2, closes: 0 }
+  ])("only terminal input can $action a disconnected tab with $key", async ({ key, opens, closes }) => {
+    const first = createConnection(new PassThrough());
+    const second = createConnection(new PassThrough());
+    const sshFactory = {
+      connect: vi.fn<() => Promise<SshConnection>>()
+        .mockResolvedValueOnce(first.connection as unknown as SshConnection)
+        .mockResolvedValueOnce(second.connection as unknown as SshConnection)
+    };
+    const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn() };
+    const logger = { log: vi.fn(), close: vi.fn() };
+    const pty = new SshPty(makeServer(), sshFactory, callbacks, logger);
+    const closed = vi.fn();
+    pty.onDidClose(closed);
+
+    pty.open();
+    await flushAsync();
+    first.emitClose();
+
+    // Deliver the same input a pending auto-trigger can send after the drop.
+    pty.handleInput(key, "macro");
+    await flushAsync();
+    expect(closed).not.toHaveBeenCalled();
+    expect(sshFactory.connect).toHaveBeenCalledTimes(1);
+
+    pty.handleInput(key);
+    await flushAsync();
+    expect(closed).toHaveBeenCalledTimes(closes);
+    expect(callbacks.onSessionOpened).toHaveBeenCalledTimes(opens);
+    pty.dispose();
+  });
+
+  it("sends auto-trigger macros to a connected shell while input is unlocked", async () => {
+    const stream = new PassThrough();
+    const { connection } = createConnection(stream);
+    const sshFactory = { connect: vi.fn(async () => connection as unknown as SshConnection) };
+    const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn() };
+    const logger = { log: vi.fn(), close: vi.fn() };
+    const pty = new SshPty(makeServer(), sshFactory, callbacks, logger);
+
+    pty.open();
+    await flushAsync();
+    const transportWrite = vi.spyOn(stream, "write");
+    pty.handleInput("show version\r", "macro");
+    expect(transportWrite).toHaveBeenCalledExactlyOnceWith("show version\r");
+
+    pty.setInputBlocked(true);
+    pty.handleInput("blocked\r", "macro");
+    expect(transportWrite).toHaveBeenCalledTimes(1);
+    pty.dispose();
+  });
+
   it("ignores stale disconnect events from a previous connection during reconnect", async () => {
     const stream1 = new PassThrough();
     const first = createConnection(stream1);
@@ -1273,6 +1329,24 @@ describe("SshPty", () => {
     expect(callbacks.onSessionClosed).not.toHaveBeenCalled();
     expect(closed).toBe(false);
     expect(mockShowErrorMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores an auto-trigger macro after a failed initial connect and closes on terminal input", async () => {
+    const sshFactory = { connect: vi.fn().mockRejectedValue(new Error("connection refused")) };
+    const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn(), onConnectFailed: vi.fn() };
+    const logger = { log: vi.fn(), close: vi.fn() };
+    const pty = new SshPty(makeServer(), sshFactory, callbacks, logger);
+    const closed = vi.fn();
+    pty.onDidClose(closed);
+
+    pty.open();
+    await flushAsync();
+    expect(callbacks.onConnectFailed).toHaveBeenCalledTimes(1);
+    pty.handleInput("reply", "macro");
+    expect(closed).not.toHaveBeenCalled();
+
+    pty.handleInput("x");
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   describe("a connect that failed for want of an SSH agent", () => {

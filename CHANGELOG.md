@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.329] — 2026-12-04
+
+### Fixed
+
+- **SSH ignores late auto-trigger macros (#372).** A trigger that fires after the connection drops or fails to open leaves the disconnect notice and scrollback available. Typing, pasting, and manually run macros keep their usual behavior, including Enter to close and R to reconnect after a disconnect.
+
 ## [2.8.328] — 2026-12-03
 
 ### Fixed
