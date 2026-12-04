@@ -24,7 +24,7 @@ After the connection succeeds, run **Nexus: Save Quick Connect as Profile…** f
 
 Connect with a stored password, private key file, SSH agent, or an [External Program auth profile](#external-program-credentials).
 
-Stored password, private key file, and SSH agent authentication support keyboard-interactive two-factor challenges: password prompts can auto-fill while verification codes are prompted separately. External Program has the narrower challenge policy described below.
+Stored password, private key file, and SSH agent authentication support keyboard-interactive two-factor challenges. Nexus can autofill recognized hidden password prompts and asks you to answer verification codes and other challenges. External Program has the narrower challenge policy described below.
 
 Stored passwords and key passphrases use VS Code SecretStorage for silent re-auth. External Program responses are never saved there.
 

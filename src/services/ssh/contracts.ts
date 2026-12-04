@@ -119,8 +119,9 @@ export type KeyboardInteractiveHandler = (
   signal?: AbortSignal
 ) => Promise<string[]>;
 
-export function isSshPasswordPrompt(prompt: string): boolean {
-  return /password/i.test(prompt);
+export function isSshPasswordPrompt({ prompt, echo }: { prompt: string; echo?: boolean }): boolean {
+  // Challenge labels such as "One-time password" need a separate answer.
+  return !echo && /^(?:(?:(?:please\s+)?enter\s+(?:your\s+)?)?password|[^\s:]+['’]s\s+password)\s*:?$/iu.test(prompt.trim());
 }
 
 export interface SshConnector {

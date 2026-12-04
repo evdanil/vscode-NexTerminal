@@ -749,6 +749,7 @@ export class Ssh2Connector implements SshConnector {
         // peers disconnect on an unsupported password request before ssh2 can
         // fall back to keyboard-interactive.
         const untried = new Set(["password", "keyboard-interactive"] as const);
+        let methodsOmitted = true;
         let passwordVerdict: "accepted" | "rejected" | undefined;
         config!.authHandler = (methods, partialSuccess, next) => {
           if (methods === null) {
@@ -763,8 +764,11 @@ export class Ssh2Connector implements SshConnector {
           }
           sentPassword = false;
           sentOtherAnswer = false;
+          // Some older peers accept a method despite returning an empty list.
+          // Keep their previous order until the peer advertises specific methods.
+          methodsOmitted &&= methods.length === 0;
           for (const method of untried) {
-            if (methods.includes(method)) {
+            if (methodsOmitted || methods.includes(method)) {
               untried.delete(method);
               sentPassword = method === "password";
               next(method);
@@ -852,7 +856,8 @@ export class Ssh2Connector implements SshConnector {
         }
         if (password !== undefined) {
           for (const [index, response] of responses.entries()) {
-            if (response === password && isSshPasswordPrompt(prompts[index]?.prompt ?? "")) sentPassword = true;
+            const prompt = prompts[index];
+            if (response === password && prompt && isSshPasswordPrompt(prompt)) sentPassword = true;
             else sentOtherAnswer = true;
           }
         }
@@ -896,9 +901,9 @@ export class Ssh2Connector implements SshConnector {
           );
           return;
         }
-        // Legacy fallback: auto-fill password for all prompts
-        if (password) {
-          answer(finish, prompts, prompts.map(() => password!));
+        const savedPassword = password;
+        if (savedPassword && prompts.every(isSshPasswordPrompt)) {
+          answer(finish, prompts, prompts.map(() => savedPassword));
           return;
         }
         finish([]);

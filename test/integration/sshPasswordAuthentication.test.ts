@@ -40,6 +40,7 @@ it.each([
   { advertised: ["keyboard-interactive"], selected: "keyboard-interactive" },
   { advertised: ["password"], selected: "password" },
   { advertised: ["keyboard-interactive", "password"], selected: "password" },
+  { advertised: [], selected: "password" },
   { advertised: ["publickey"], selected: null }
 ] as const)("negotiates a saved password when the server offers $advertised", async ({ advertised, selected }) => {
   const methods = [...advertised];
@@ -48,7 +49,7 @@ it.each([
     attempts.push(ctx.method);
     if (ctx.method === "none") {
       ctx.reject(methods);
-    } else if (!methods.some((method) => method === ctx.method)) {
+    } else if (methods.length > 0 && !methods.some((method) => method === ctx.method)) {
       // Some SSH servers disconnect immediately on an unsupported method.
       peer.end();
     } else if (ctx.method === "password" && ctx.password === secret) {
@@ -87,7 +88,30 @@ it.each([
 });
 
 it.each([
+  { prompt: "One-time password: ", echo: false },
+  { prompt: "Password: ", echo: true }
+])("a connector without a prompt handler keeps the saved password out of $prompt (echo: $echo)", async (challenge) => {
+  const replies: string[][] = [];
+  await withPasswordServer((ctx) => {
+    if (ctx.method === "keyboard-interactive") {
+      ctx.prompt([challenge], (responses) => {
+        replies.push(responses);
+        ctx.reject(["keyboard-interactive"]);
+      });
+    } else {
+      ctx.reject(["keyboard-interactive"]);
+    }
+  }, async (server) => {
+    const connector = new Ssh2Connector();
+    await expect(connector.connect(server, { password: secret })).rejects.toBeInstanceOf(AuthNotJudgedError);
+    expect(replies.flat()).not.toContain(secret);
+  });
+});
+
+it.each([
   { initialMethods: ["keyboard-interactive"], challenges: ["Code: "], sent: ["wrong-code"], action: "preserves" },
+  { initialMethods: ["keyboard-interactive"], challenges: ["One-time password: "], sent: ["wrong-code"], action: "preserves" },
+  { initialMethods: ["keyboard-interactive"], challenges: ["Password + OTP: "], sent: ["wrong-code"], action: "preserves" },
   { initialMethods: ["password"], challenges: ["Code: "], sent: ["wrong-code"], action: "preserves" },
   { initialMethods: ["keyboard-interactive"], challenges: ["Password: ", "Code: "], sent: [secret, "wrong-code"], action: "preserves" },
   { initialMethods: ["keyboard-interactive"], challenges: ["Password: "], sent: [secret], action: "replaces" }
