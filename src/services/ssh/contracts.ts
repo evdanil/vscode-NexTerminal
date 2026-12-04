@@ -119,6 +119,10 @@ export type KeyboardInteractiveHandler = (
   signal?: AbortSignal
 ) => Promise<string[]>;
 
+export function isSshPasswordPrompt(prompt: string): boolean {
+  return /password/i.test(prompt);
+}
+
 export interface SshConnector {
   connect(
     server: ServerConfig,

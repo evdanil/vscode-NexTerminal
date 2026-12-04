@@ -17,7 +17,7 @@ import type {
   SshFactory,
   SshInteractionPolicy
 } from "./contracts";
-import { SshInteractionRequiredError } from "./contracts";
+import { isSshPasswordPrompt, SshInteractionRequiredError } from "./contracts";
 import { AuthNotJudgedError, isAuthNotJudged } from "./authErrors";
 import {
   endpointProxyPasswordKeysOf,
@@ -507,8 +507,7 @@ export class SilentAuthSshFactory implements SshFactory {
         }
         const responses: string[] = [];
         for (const p of prompts) {
-          const isPasswordPrompt = /password/i.test(p.prompt);
-          if (isPasswordPrompt && password) {
+          if (isSshPasswordPrompt(p.prompt) && password) {
             responses.push(password);
           } else {
             if (interaction === "noninteractive") {
@@ -535,7 +534,7 @@ export class SilentAuthSshFactory implements SshFactory {
       };
       // Saved password answers never open UI, so they must not wait behind a
       // dialog while the SSH handshake's ready timeout keeps running.
-      const needsInput = prompts.some((p) => !(/password/i.test(p.prompt) && password));
+      const needsInput = prompts.some((p) => !(isSshPasswordPrompt(p.prompt) && password));
       return needsInput ? this.promptExclusively(answer, signal) : answer();
     };
   }
