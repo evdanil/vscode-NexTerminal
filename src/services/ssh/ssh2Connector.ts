@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Duplex } from "node:stream";
 
-import type { Algorithms, ConnectConfig, SFTPWrapper, VerifyCallback } from "ssh2";
+import type { Algorithms, ConnectConfig, Prompt as SshPrompt, SFTPWrapper, VerifyCallback } from "ssh2";
 import { Client, createAgent } from "./ssh2Runtime";
 import { createExternalSshAuthentication, type ExternalSshAuthentication } from "./externalSshAuthentication";
 import type { ResolvedExternalCredential } from "../credentials/contracts";
@@ -16,7 +16,7 @@ import type {
   SshConnector,
   TcpConnectionInfo
 } from "./contracts";
-import { SshInteractionRequiredError } from "./contracts";
+import { isSshPasswordPrompt, SshInteractionRequiredError } from "./contracts";
 import { AuthNotJudgedError, SshAgentUnavailableError } from "./authErrors";
 import {
   hostSshAgentLookup,
@@ -742,7 +742,52 @@ export class Ssh2Connector implements SshConnector {
       // missing agent's.
       let answeredKeyboardInteractive = false;
       let previousWasPassword = false;
-      if (!external && onPasswordFallback && (agent?.path || (server.authType === "password" && password === undefined))) {
+      let sentPassword = false;
+      let sentOtherAnswer = false;
+      if (!external && server.authType === "password" && password !== undefined) {
+        // ssh2's default sequence ignores the server's offered methods. Some
+        // peers disconnect on an unsupported password request before ssh2 can
+        // fall back to keyboard-interactive.
+        const untried = new Set(["password", "keyboard-interactive"] as const);
+        let methodsOmitted = true;
+        let passwordVerdict: "accepted" | "rejected" | undefined;
+        config!.authHandler = (methods, partialSuccess, next) => {
+          if (methods === null) {
+            next("none");
+            return;
+          }
+          // A rejection after password and OTP answers does not identify which
+          // answer failed. Explicit partial success accepts the submitted factor.
+          if (sentPassword) {
+            if (partialSuccess) passwordVerdict = "accepted";
+            else if (!sentOtherAnswer && passwordVerdict !== "accepted") passwordVerdict = "rejected";
+          }
+          sentPassword = false;
+          sentOtherAnswer = false;
+          // Some older peers accept a method despite returning an empty list.
+          // Keep their previous order until the peer advertises specific methods.
+          methodsOmitted &&= methods.length === 0;
+          for (const method of untried) {
+            if (methodsOmitted || methods.includes(method)) {
+              untried.delete(method);
+              sentPassword = method === "password";
+              next(method);
+              return;
+            }
+          }
+          if (passwordVerdict === "rejected") {
+            next(false as never);
+            return;
+          }
+          settled = true;
+          const detail = untried.size === 2
+            ? "The SSH server did not offer password or keyboard-interactive authentication. Choose a method enabled on the server."
+            : "SSH authentication could not complete. Check the server's required authentication methods.";
+          reject(new AuthNotJudgedError(detail));
+          cleanupAuthentication();
+          client.end();
+        };
+      } else if (!external && onPasswordFallback && (agent?.path || (server.authType === "password" && password === undefined))) {
         // Keep the agent first when configured. Ask for a fresh password only
         // if the verified peer offers password authentication.
         let sentNone = false;
@@ -805,9 +850,16 @@ export class Ssh2Connector implements SshConnector {
           continueWithoutPassword();
         };
       }
-      const answer = (finish: (responses: string[]) => void, responses: string[]): void => {
+      const answer = (finish: (responses: string[]) => void, prompts: SshPrompt[], responses: string[]): void => {
         if (responses.some((response) => response !== "")) {
           answeredKeyboardInteractive = true;
+        }
+        if (password !== undefined) {
+          for (const [index, response] of responses.entries()) {
+            const prompt = prompts[index];
+            if (response === password && prompt && isSshPasswordPrompt(prompt)) sentPassword = true;
+            else sentOtherAnswer = true;
+          }
         }
         finish(responses);
       };
@@ -830,7 +882,7 @@ export class Ssh2Connector implements SshConnector {
         }
         banner = message;
       };
-      const handleKeyboard = (name: string, instructions: string, _lang: string, prompts: import("ssh2").Prompt[], finish: (responses: string[]) => void): void => {
+      const handleKeyboard = (name: string, instructions: string, _lang: string, prompts: SshPrompt[], finish: (responses: string[]) => void): void => {
         if (onKeyboardInteractive) {
           const mapped = prompts.map((p) => ({
             prompt: p.prompt,
@@ -838,7 +890,7 @@ export class Ssh2Connector implements SshConnector {
           }));
           onKeyboardInteractive(name, instructions, mapped, authAbort.signal).then(
             (responses) => {
-              if (!authAbort.signal.aborted) answer(finish, responses);
+              if (!authAbort.signal.aborted) answer(finish, prompts, responses);
             },
             (error) => {
               if (authAbort.signal.aborted) return;
@@ -849,9 +901,9 @@ export class Ssh2Connector implements SshConnector {
           );
           return;
         }
-        // Legacy fallback: auto-fill password for all prompts
-        if (password) {
-          answer(finish, prompts.map(() => password!));
+        const savedPassword = password;
+        if (savedPassword && prompts.every(isSshPasswordPrompt)) {
+          answer(finish, prompts, prompts.map(() => savedPassword));
           return;
         }
         finish([]);

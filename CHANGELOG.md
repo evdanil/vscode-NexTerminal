@@ -5,6 +5,7 @@
 ### Fixed
 
 - **SSH ignores late auto-trigger macros (#372).** A trigger that fires after the connection drops or fails to open leaves the disconnect notice and scrollback available. Typing, pasting, and manually run macros keep their usual behavior, including Enter to close and R to reconnect after a disconnect.
+- **Password profiles now follow the SSH server's offered authentication methods.** This lets Nexus answer a keyboard-interactive password prompt on devices that disconnect when they receive an unsupported SSH password request.
 
 ## [2.8.328] — 2026-12-03
 
