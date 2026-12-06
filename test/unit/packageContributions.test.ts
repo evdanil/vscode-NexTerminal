@@ -19,6 +19,7 @@ const packageJson = JSON.parse(readDoc("package.json")) as {
     commands: Array<{ command: string; title: string; category?: string; enablement?: string; icon?: string }>;
     menus: Record<string, Array<{ command: string; when?: string; group?: string }>>;
     configuration?: { properties?: Record<string, any> };
+    views?: Record<string, Array<{ id: string; name: string; type?: string; visibility?: string }>>;
     viewsWelcome?: Array<{ view: string; contents: string }>;
     keybindings?: Array<{ command: string; key: string; mac?: string; when?: string; args?: Record<string, unknown> }>;
   };
@@ -543,6 +544,18 @@ describe("package contributions", () => {
     );
     expect(addCommands).toHaveLength(1);
     expect(addCommands[0].command).toBe("nexus.profile.add");
+  });
+
+  it("contributes About directly below Settings in the Nexus sidebar", () => {
+    const views = packageJson.contributes.views?.nexus ?? [];
+    const settingsIndex = views.findIndex((view) => view.id === "nexusSettings");
+    expect(settingsIndex).toBeGreaterThanOrEqual(0);
+    expect(views[settingsIndex + 1]).toMatchObject({
+      id: "nexusAbout",
+      name: "About",
+      type: "webview",
+      visibility: "collapsed"
+    });
   });
 
   it("uses guided welcome links for empty views", () => {

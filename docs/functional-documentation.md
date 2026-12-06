@@ -726,6 +726,8 @@ Containerlab adds no deploy, destroy, start, stop, shell, image-pull, network-ch
 
 ## 5. Settings Reference
 
+**About** is a separate, collapsible view directly below **Settings** in the Nexus sidebar. Both extension hosts register the same read-only view. It reads the installed version and contact email from the extension manifest and links to the Marketplace listing, documentation, GitHub, email, and the Quick start guide.
+
 Export for Sharing uses an explicit settings policy: only individually allowlisted portable preferences are included. Host-trust and connection-isolation choices, the SSH agent choice and its socket or pipe, logging capture/retention/privacy settings, SFTP background-watch behavior and resource/safety limits, macro/script automation and resource controls, all directory paths, bind addresses and interfaces, every Network Servers setting, and Local Servers restart defaults remain machine-local. Share import filters with the same policy, so older or hand-edited files cannot replace the recipient's local values; encrypted backup/restore is unchanged.
 
 ### 5.1 SSH

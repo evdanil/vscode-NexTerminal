@@ -2,6 +2,8 @@
 
 The key settings, grouped by the feature they belong to; each group links to that feature's guide. This is not every setting — for the full list, open VS Code Settings and search for `nexus.`. Everything below, except the legacy `nexus.scripts.maxRuntimeMs`, can also be edited in the Nexus Settings panel (`Nexus: Open Settings`).
 
+Expand **About** below **Settings** in the Nexus sidebar to find the installed extension version, author, and contact. The view links to the Marketplace listing, documentation, GitHub, email, and the Quick start guide.
+
 ## Logging
 
 Guide: [Terminal → Session Transcript Logging](terminal.md#session-transcript-logging).

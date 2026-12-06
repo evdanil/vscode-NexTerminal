@@ -1,4 +1,4 @@
-function readRepositoryUrl(): string {
+export function repositoryRootUrl(): string {
   // Resolve once from package.json; bundler inlines this via require at build time.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -11,7 +11,7 @@ function readRepositoryUrl(): string {
 }
 
 function repositoryUrl(pathKind: "blob" | "tree", path: string): string {
-  const base = readRepositoryUrl().replace(/\/+$/, "");
+  const base = repositoryRootUrl().replace(/\/+$/, "");
   const cleanPath = path.replace(/^\/+/, "");
   return `${base}/${pathKind}/main/${cleanPath}`;
 }

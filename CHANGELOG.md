@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.330] — 2026-12-06
+
+### Added
+
+- **About** below Settings in the Nexus sidebar shows the installed extension version, author and contact, with links to documentation and the Quick start guide.
+
 ## [2.8.329] — 2026-12-04
 
 ### Fixed
