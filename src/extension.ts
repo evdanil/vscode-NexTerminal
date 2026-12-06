@@ -71,6 +71,7 @@ import { FolderTreeItem, NexusTreeProvider } from "./ui/nexusTreeProvider";
 import { ScriptCodeLensProvider } from "./ui/scriptCodeLensProvider";
 import { ScriptTreeProvider } from "./ui/scriptTreeProvider";
 import { SettingsTreeProvider } from "./ui/settingsTreeProvider";
+import { registerAboutView } from "./ui/aboutView";
 import { TunnelTreeProvider, formatTunnelRoute } from "./ui/tunnelTreeProvider";
 import { clamp } from "./utils/helpers";
 import { readBoundedNumber } from "./utils/boundedConfig";
@@ -1116,6 +1117,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<NexusE
   const settingsView = vscode.window.createTreeView("nexusSettings", {
     treeDataProvider: settingsTreeProvider
   });
+  registerAboutView(context);
 
   const fileExplorerView = vscode.window.createTreeView("nexusFileExplorer", {
     treeDataProvider: fileExplorerProvider,

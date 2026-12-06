@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { registerAboutView } from "./ui/aboutView";
 import { repositoryBlobUrl } from "./utils/repositoryLinks";
 import type { NexusExtensionApi } from "./services/inventory/publicApi";
 
@@ -239,6 +240,7 @@ export function activate(context: vscode.ExtensionContext): NexusExtensionApi {
     treeDataProvider: new StaticTreeProvider("Nexus file explorer requires desktop VS Code"),
     showCollapseAll: false
   });
+  registerAboutView(context);
   const commandRegistrations = unsupportedCommands.map((commandId) =>
     vscode.commands.registerCommand(commandId, () => {
       void vscode.window.showWarningMessage(
