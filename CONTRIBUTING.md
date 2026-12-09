@@ -117,7 +117,7 @@ There is **no linter or formatter** configured. That is deliberate, and it puts 
 
 ## Architecture notes
 
-[`CLAUDE.md`](CLAUDE.md) contains a detailed description of the architecture and is worth reading before a substantial change. The short version:
+[`docs/architecture.md`](docs/architecture.md) contains a detailed description of the architecture and is worth reading before a substantial change. The short version:
 
 - `NexusCore` is the single source of truth. UI reads immutable snapshots; changes flow out through observers.
 - `configMutationLock` serialises config mutation, but it is a **convention at the command layer, not an enforced invariant** — so do not assume a write you are reasoning about is serialised. `NexusCore`'s mutators do not take the lock themselves, so any direct `core.addOrUpdate*` call bypasses it unless its call site takes the lock explicitly — check the call site, not the command's name or type. (Tunnel add/edit/duplicate, and serial, local-shell, local-server and network-server-profile rename, all do as of #108; that list is not exhaustive of what does, and plenty of writers elsewhere still don't.) What the lock reliably covers is multi-step read-validate-write spans, where an interleaved write between the read and the write would commit a decision made against stale state. If you add one of those, take the lock and re-resolve your state *inside* it. Long-running network I/O must **not** run under the lock — capture and validate under it, then dispatch outside.
