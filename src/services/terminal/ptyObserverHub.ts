@@ -6,7 +6,7 @@ import type { TerminalOutputHighlighter, TerminalHighlighterStream } from "../te
  * One-shot banner echoed through the owning PTY's writeEmitter the first time a
  * keystroke is dropped while input is locked (e.g. during a script run). Shared
  * verbatim by SshPty / SerialPty / SmartSerialPty / LocalShellPty so the locked
- * experience is identical across transports. See CLAUDE.md "PTY integration".
+ * experience is identical across transports. See "PTY integration" in this folder's CLAUDE.md.
  */
 export const INPUT_LOCKED_NOTICE =
   "\r\n[Nexus] Terminal is locked while a script is running. Stop the script to send input.\r\n";

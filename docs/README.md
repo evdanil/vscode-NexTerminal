@@ -49,6 +49,7 @@ One guide per feature. New here? Start with the [Quick start](../README.md#quick
 ## Contributor references
 
 - [Functional documentation](functional-documentation.md) — architecture and design detail.
+- [Architecture](architecture.md) — layered structure, service isolation, auth flow and storage.
 - [Network server daemon protocol](network-server-daemon-protocol.md) — the wire contract between the extension host and the TFTP/DHCP daemon.
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — contribution bar and review expectations.
 - [Example scripts](../examples/scripts/) — runnable Nexus scripts.

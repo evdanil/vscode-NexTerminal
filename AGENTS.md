@@ -88,7 +88,8 @@ Apply the broken implementation, confirm the test goes red, restore, report the 
 
 ## Where the detail lives
 
-- `CLAUDE.md` — full architecture walkthrough (imports this file)
+- `CLAUDE.md` — Claude-specific workflow (imports this file); subsystem notes sit in `CLAUDE.md` files beside the code
+- `docs/architecture.md` — full architecture walkthrough
 - `CONTRIBUTING.md` — contribution bar and review expectations
 - `docs/README.md` — index of the user guides (one per feature) and the contributor references
 
