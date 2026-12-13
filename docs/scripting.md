@@ -50,6 +50,13 @@ A script is a regular `.js` file — kept either in your workspace (under versio
 
 ## Quickstart
 
+<details>
+<summary>Watch · Run a script and check its output</summary>
+
+![A reviewed script sends ls, waits for inventory.txt and records a successful match in Nexus Scripts Output.](../media/walkthrough/scripting.gif)
+
+</details>
+
 1. **(Optional) Open a folder in VS Code.** When a folder is open, scripts live under `<workspace>/.nexus/scripts/` (in the first folder of a multi-root workspace) so they can travel with your repo. With no folder open, Nexus transparently stores scripts in its extension global-storage folder instead — every script command (run, new, edit, "Connect and Run Script…") still works.
 2. **Open at least one SSH, Telnet, Serial, or Local Shell session** through the Nexus sidebar.
 3. **Create a script** at `.nexus/scripts/hello.js` (or simply run `Nexus: New Nexus Script` — it writes to the resolved scripts directory wherever it lives):

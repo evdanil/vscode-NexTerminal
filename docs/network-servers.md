@@ -8,6 +8,13 @@ Both services live in the **Network Servers** view of the Nexus sidebar. Select 
 
 ## Choose an Interface
 
+<details>
+<summary>Watch · Review TFTP and DHCP settings before starting</summary>
+
+![The service forms show the TFTP staging directory, interface selection and DHCP lease pool. Both services stay stopped.](demos/network-servers.gif)
+
+</details>
+
 Both services bind every interface (`0.0.0.0`) unless you pick one, from a live list of this machine's IPv4 addresses, in Quick Settings or the full form.
 
 ## TFTP

@@ -20,6 +20,14 @@ Storage Layer — ConfigRepository interface (VS Code globalState or in-memory f
 All services are instantiated and wired in the `activate()` function; the SSH transport layers (innermost first: credentials → proxy → pool) and the `TunnelManager` on top of them are composed by `createSshTransportStack` (`src/services/ssh/sshTransportStack.ts`). NexusCore observers propagate state changes to UI providers. Service event emitters (TunnelManager, SerialSidecarManager) feed back into NexusCore to register/unregister active sessions.
 
 ## Core state: `NexusCore`
+
+<details>
+<summary>Watch · Trace a profile save through NexusCore</summary>
+
+![Saving Edge Router writes the server list to globalState. NexusCore then sends observers the snapshot that refreshes the Hub.](demos/architecture.gif)
+
+</details>
+
 Observer pattern hub. Holds servers, tunnel profiles, serial profiles, and all active sessions/tunnels in memory. Persists config changes through `ConfigRepository`. UI consumers call `getSnapshot()` for immutable state views.
 
 ## Service isolation model

@@ -6,6 +6,13 @@ Everything the terminal layer gives an SSH tab it gives a telnet tab too — see
 
 ## Highlighting
 
+<details>
+<summary>Watch · Preview a rule in a duplicate highlight profile</summary>
+
+![A copy of Default named Bench previews an error pattern before Stage Rule and Apply save the change.](demos/terminal.gif)
+
+</details>
+
 Configurable regex-based pattern highlighting for every Nexus session terminal — SSH, telnet, serial, Local Shell and Local Server output. 22 built-in rules detect errors, warnings, status keywords, IPv4/MAC addresses, URLs, interface counters and more with inline ANSI colouring while respecting existing terminal colours.
 
 The IPv6 and UUID rules ship **disabled** — those two patterns cost more than all the others combined — but stay in the list, ready to switch on with a per-row checkbox in the Rule Editor. Every rule can also carry its own label and description so the list stays readable without decoding regexes.

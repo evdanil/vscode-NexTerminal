@@ -18,6 +18,13 @@ With Remote SSH, WSL or containers, the extension host can be remote: local path
 
 ## Password example
 
+<details>
+<summary>Watch · Configure 1Password references</summary>
+
+![An External Program auth profile passes the adapter script, op executable and two secret references as separate arguments.](demos/1password.gif)
+
+</details>
+
 Create a 1Password Login item named **Lab Router** in vault **Infrastructure**:
 
 | 1Password field | Example value |

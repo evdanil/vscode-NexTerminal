@@ -9,6 +9,13 @@ Nexus Terminal provides one operational surface in VS Code for:
 
 ## 2. Implemented Architecture
 
+<details>
+<summary>Watch · Follow a shared SSH connection</summary>
+
+![A terminal, SFTP browser and tunnel lease one SSH connection. Closing the terminal leaves two leases active.](demos/functional-documentation.gif)
+
+</details>
+
 ### 2.1 Core Components
 - `NexusCore` (`src/core/nexusCore.ts`): state manager for servers, tunnel profiles, active sessions, active tunnels.
 - `SilentAuthSshFactory` (`src/services/ssh/silentAuth.ts`): stored-credential loop with `SecretStorage` and keyboard-interactive 2FA, plus isolated per-authentication External Program resolution.
@@ -841,6 +848,8 @@ For an invalid catalog or default, or a default that names a missing profile, in
 No settings. The lab status poll interval used to live here as `nexus.inventory.statusPollSeconds` — one global cadence for something that belongs to a source, in a settings category it was the only member of. It is now a per-source field on every provider that reports status — **Lab Status Poll Interval (seconds)** on EVE-NG (§4.12.4) and Containerlab (§4.12.10), **Status Poll Interval (seconds)** on Proxmox (§4.12.8), **Node Status Poll Interval (seconds)** on GNS3 (§4.12.9), each label naming what that provider actually polls — so two lab servers can be polled differently, or one not at all; the category went with it, because the settings tree renders a row per category whether or not anything carries it. A value a user had already set **in Global scope** is moved onto their existing EVE-NG sources once, on activation; a workspace-scoped override is left in that workspace's file for the user to re-enter by hand, and a config import carries the old key onto the sources it imports rather than into settings — but only out of a backup that shows no sign of coming from a build that already had the per-source field (§4.12.6).
 
 ## 6. Commands and Views
+
+In trusted desktop windows, **Welcome: Open Walkthrough…** offers **Get Started with Nexus Terminal**. The `nexus.getStarted` walkthrough in `package.json` pairs bundled demos with existing commands for local shells, SSH and serial connections, SFTP, tunnels, macros, scripts, inventory and settings. VS Code records progress when a step’s command runs. A check mark does not confirm a successful connection or a saved change.
 
 ### 6.1 Views
 - `nexusCommandCenter`: servers, serial profiles, and active sessions.

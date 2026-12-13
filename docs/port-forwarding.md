@@ -14,6 +14,13 @@ All modes support configurable local bind addresses (localhost, LAN, or all inte
 
 ## Set Up a Tunnel
 
+<details>
+<summary>Watch · Forward a local port through an SSH profile</summary>
+
+![A local forward binds port 8443 on loopback and targets port 443 on a dashboard via Edge Router.](../media/walkthrough/port-forwarding.gif)
+
+</details>
+
 1. Switch to the **Port Forwarding** section in the sidebar
 2. Click `+` to add a tunnel profile and choose the type:
    - **Local Forward (-L)**: specify local port, remote host, and remote port

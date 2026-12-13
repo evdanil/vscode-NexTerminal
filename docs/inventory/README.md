@@ -13,6 +13,13 @@ An inventory source syncs servers from NetBox, EVE-NG, a Proxmox cluster, a GNS3
 
 ## Add a Source
 
+<details>
+<summary>Watch · Choose a source and target folder</summary>
+
+![A NetBox source puts devices in Demo Lab and sets the default SSH username for new profiles.](../../media/walkthrough/inventory.gif)
+
+</details>
+
 Run `Nexus: Add Inventory Source (NetBox, EVE-NG, Proxmox, GNS3, Containerlab…)` to sync your whole device inventory in one go — the first step is choosing a provider, and each provider guide above walks through its own form. Manage sources from **Settings → Inventory Sources**, which lists every configured source with four inline icons — **Sync Inventory Now**, **Edit Inventory Source**, **Edit Template Rules** and **Remove Inventory Source** — or from the Command Palette: `Nexus: Manage Inventory Sources` opens the same list in a panel of its own, with a **New Inventory Source…** button, and `Nexus: Sync Inventory Now`, `Nexus: Edit Inventory Source` and `Nexus: Remove Inventory Source` ask which source when you have more than one.
 
 Third-party providers keep the ID, display name and source-form fields they registered with. If a provider extension changes those values later, source forms and names in the picker and source lists keep the registered values. A provider update that changes its form or name takes effect when it registers a new provider object; saved sources then ask you to confirm the changed provider shape before passing saved credentials to it.

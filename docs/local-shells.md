@@ -6,6 +6,13 @@ Use a launchable VS Code terminal profile from the profile dropdown, including c
 
 ## Add a Local Shell Profile
 
+<details>
+<summary>Watch · Open a Bash profile</summary>
+
+![Project Shell uses /bin/bash and prints a greeting in a new terminal tab.](../media/walkthrough/local-shells.gif)
+
+</details>
+
 1. Run `Nexus: Add Local Shell Profile`, or use `Nexus: Add Profile` and select **Local Shell Profile**
 2. Name the profile for the workflow you want to save, for example `PowerShell Admin`, `WSL Ubuntu`, or `Project Shell`
 3. Choose **VS Code Profile** as the **Launch Mode**, then pick a launchable VS Code terminal profile in **VS Code Terminal Profile**. Nexus lists explicit-path profiles plus common resolved profiles such as PowerShell, Git Bash, Command Prompt, and detected WSL distros when their executable can be found.

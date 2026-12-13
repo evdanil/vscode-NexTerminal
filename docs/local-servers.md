@@ -6,6 +6,13 @@ Distinct from [**Embedded Network Servers**](network-servers.md), which serves T
 
 ## Add a Local Server
 
+<details>
+<summary>Watch · Start and stop a local preview server</summary>
+
+![A Python HTTP server listens on loopback, prints its address in a terminal and exposes Stop on its profile.](demos/local-servers.gif)
+
+</details>
+
 1. Run `Nexus: Add Local Server Profile`, or use `Nexus: Add Profile` and select **Local Server**
 2. Name it for the thing it runs — `API (dev)`, `Mock Billing`, `Vite watch`
 3. Set the executable. A bare name is looked up on `PATH`; `~`, `${workspaceFolder}` and `${env:NAME}` are expanded

@@ -4,6 +4,13 @@ Add an EVE-NG server as an inventory source and its lab tree becomes connection 
 
 ## Add an EVE-NG Source
 
+<details>
+<summary>Watch · Limit discovery to matching lab paths</summary>
+
+![The EVE-NG lab filter matches campus with Include Stopped Nodes enabled.](../demos/eve-ng.gif)
+
+</details>
+
 1. Run `Nexus: Add Inventory Source (NetBox, EVE-NG, Proxmox, GNS3, Containerlab…)`, choose **EVE-NG**, and enter the base URL of the EVE-NG web UI plus the username and password you log into it with. The password is stored in VS Code SecretStorage
 2. Optionally set a **Root Folder** to scan only part of the lab tree, a **Lab Filter** (a case-insensitive substring of a lab's full path), and a **Console Host Override** for when EVE-NG sits behind NAT and reports console addresses you cannot reach
 3. **Include Stopped Nodes** is on by default. Turning it off makes a stopped node look deleted to the sync, so the source's Removed-Device Policy applies to it — leave it on unless you only ever want running gear

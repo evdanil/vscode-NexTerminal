@@ -4,6 +4,13 @@ Browse, download, and manage remote files on connected servers over SFTP. The Fi
 
 ## Browse Remote Files
 
+<details>
+<summary>Watch · Browse a configuration folder over SFTP</summary>
+
+![Browse Files opens the connected server’s home directory. Expanding configs reveals edge-01.conf and its file actions.](../media/walkthrough/file-explorer.gif)
+
+</details>
+
 1. Connect to an SSH server
 2. Right-click the connected server in the Connectivity Hub and choose **Browse Files**, or click **Browse Files** in the **File Explorer** title bar and pick the connected server
 3. The File Explorer opens at the server's home directory — browse, download, or drag files between remote directories

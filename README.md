@@ -39,6 +39,8 @@ Then open the **Nexus** sidebar (activity bar icon).
 
 ## Quick start
 
+For a guided tour in VS Code desktop, open the Command Palette, run **Welcome: Open Walkthrough…** and select **Get Started with Nexus Terminal**. The walkthrough includes short demos and buttons to try each feature in a trusted window.
+
 1. Open the **Nexus** sidebar and create a profile with `Nexus: Add Profile`, `Nexus: Add Network Device Profile (SSH / Telnet)`, `Nexus: Add Serial Profile`, or `Nexus: Add Local Shell Profile` — or sync your whole device inventory in one go with `Nexus: Add Inventory Source (NetBox, EVE-NG, Proxmox, GNS3, Containerlab…)`. See [SSH and Telnet](docs/ssh-and-telnet.md#add-a-server), [Serial Consoles](docs/serial.md#add-a-serial-device), [Local Shells](docs/local-shells.md#add-a-local-shell-profile), [Inventory Sync](docs/inventory/README.md).
 2. Select **Connect** / **Open Local Shell** on the profile to open an SSH, telnet, Serial, or Local Shell terminal. See [Terminal](docs/terminal.md).
 3. For SSH profiles, open **File Explorer** and run **Browse Files** to choose the connected profile and browse SFTP files. See [File Explorer](docs/file-explorer.md#browse-remote-files).

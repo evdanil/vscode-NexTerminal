@@ -1,6 +1,15 @@
 # Nexus Terminal Documentation
 
-One guide per feature. New here? Start with the [Quick start](../README.md#quick-start) in the main README.
+For the guided tour in desktop VS Code, run **Welcome: Open Walkthrough…** in a trusted window and choose **Get Started with Nexus Terminal**. You can try the first step with a local shell and no remote server.
+
+<details>
+<summary>Watch · Find the walkthrough in VS Code</summary>
+
+![The Command Palette opens the walkthrough picker. Selecting Nexus Terminal and clicking Add Local Shell Profile opens the form.](demos/get-started.gif)
+
+</details>
+
+Each guide has a **Watch** section with a short captioned demo. Expand it to watch and collapse it to hide the animation. The provider and hardware demos show setup with example values. Use your own endpoints, ports and credentials when you connect.
 
 ## Connect
 

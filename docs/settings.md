@@ -6,6 +6,13 @@ Expand **About** below **Settings** in the Nexus sidebar to find the installed e
 
 ## Logging
 
+<details>
+<summary>Watch · Review logging and SSH defaults</summary>
+
+![Nexus Settings shows timestamp choices for new transcripts and the SSH connection multiplexing option.](../media/walkthrough/settings.gif)
+
+</details>
+
 Guide: [Terminal → Session Transcript Logging](terminal.md#session-transcript-logging).
 
 | Setting | Default | Description |

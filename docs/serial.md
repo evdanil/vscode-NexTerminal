@@ -10,6 +10,13 @@ Choose **Quick Connect**, then **Serial**. Enter the port path or use **Scan** t
 
 ## Add a Serial Device
 
+<details>
+<summary>Watch · Set a console port and baud rate</summary>
+
+![The Bench Console profile uses /dev/ttyUSB0 at 115200 baud. Advanced options show the remaining serial parameters.](demos/serial.gif)
+
+</details>
+
 1. Click `+` (**Add Profile**) in the Connectivity Hub title bar and choose **Serial Profile** as the profile type, or run `Nexus: Add Serial Profile`
 2. Use **Scan Serial Ports** to discover available ports
 3. Choose **Standard** or [**Smart Follow**](#smart-follow) connection mode, then configure baud rate, data bits, parity, and stop bits

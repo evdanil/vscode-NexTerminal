@@ -14,6 +14,13 @@ The source form's **Discovery Location** selects **Local Extension Host** or **R
 
 ## Configure the Source
 
+<details>
+<summary>Watch · Choose where discovery runs</summary>
+
+![The Containerlab form shows local Linux discovery, CLI runner choices and executable paths.](../demos/containerlab.gif)
+
+</details>
+
 | Setting | What it does |
 | --- | --- |
 | **Discovery Location** | Runs on the extension host or through an existing SSH profile. Defaults to Local Extension Host. |

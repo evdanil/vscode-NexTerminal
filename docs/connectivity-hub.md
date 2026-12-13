@@ -44,6 +44,13 @@ The same menu renames the folder, adds a subfolder or a profile inside it, appli
 
 ## Filter
 
+<details>
+<summary>Watch · Find profiles and clear a filter</summary>
+
+![Filtering for Core leaves two devices in Campus. Clearing the filter restores the other profiles.](demos/connectivity-hub.gif)
+
+</details>
+
 Built-in filter to quickly search by name — servers also match on host, local servers on executable; when a filter matches nothing, the Hub says "No matches found" instead of showing the first-run onboarding.
 
 ## Unread Activity

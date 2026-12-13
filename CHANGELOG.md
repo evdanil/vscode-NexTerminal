@@ -2,6 +2,10 @@
 
 ## [2.8.331] — 2026-12-09
 
+### Added
+
+- **Get Started with Nexus Terminal** in VS Code walks you from your first shell to SFTP, tunnels, automation and inventory sync. Each step includes a short demo and buttons to try it. The feature guides also include captioned demos.
+
 ## [2.8.330] — 2026-12-06
 
 ### Added

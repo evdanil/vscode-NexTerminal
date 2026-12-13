@@ -21,6 +21,16 @@ const packageJson = JSON.parse(readDoc("package.json")) as {
     configuration?: { properties?: Record<string, any> };
     views?: Record<string, Array<{ id: string; name: string; type?: string; visibility?: string }>>;
     viewsWelcome?: Array<{ view: string; contents: string }>;
+    walkthroughs?: Array<{
+      id: string;
+      when: string;
+      steps: Array<{
+        id: string;
+        description: string;
+        completionEvents: string[];
+        media: { image: string; altText: string };
+      }>;
+    }>;
     keybindings?: Array<{ command: string; key: string; mac?: string; when?: string; args?: Record<string, unknown> }>;
   };
 };
@@ -555,6 +565,41 @@ describe("package contributions", () => {
       name: "About",
       type: "webview",
       visibility: "collapsed"
+    });
+  });
+
+  describe("Get Started walkthrough", () => {
+    const tour = packageJson.contributes.walkthroughs?.find((item) => item.id === "nexus.getStarted");
+    const steps = tour?.steps ?? [];
+
+    it("offers distinct steps in trusted desktop windows", () => {
+      expect(tour?.when).toBe("!isWeb && isWorkspaceTrusted");
+      expect(new Set(steps.map((step) => step.id)).size).toBe(steps.length);
+    });
+
+    it("links to registered commands and credits each button, including the serial alternative", () => {
+      const commands = new Set(packageJson.contributes.commands.map((entry) => entry.command));
+      const actions = steps.flatMap((step) => {
+        // VS Code renders a standalone link on its own line as a button.
+        const buttons = [...step.description.matchAll(/^\[[^\]]+\]\(command:([\w.]+)\)$/gm)].map((match) => match[1]);
+        expect(buttons.length, step.id).toBeGreaterThan(0);
+        for (const button of buttons) expect(commands.has(button), button).toBe(true);
+        expect(step.completionEvents, step.id).toEqual(buttons.map((button) => `onCommand:${button}`));
+        return buttons;
+      });
+      expect(actions).toEqual(expect.arrayContaining([
+        "nexus.localShell.add", "nexus.server.add", "nexus.serial.add", "nexus.files.browse", "nexus.tunnel.add",
+        "nexus.macro.addFromTemplate", "nexus.script.new", "nexus.inventory.addSource", "nexus.settings.openPanel"
+      ]));
+    });
+
+    it("includes a local demo and alternative text for every step", () => {
+      expect(steps.length).toBeGreaterThan(0);
+      for (const { id, media } of steps) {
+        expect(media.altText.trim(), id).not.toBe("");
+        expect(media.image, id).toMatch(/^media\/walkthrough\/[a-z-]+\.gif$/);
+        expect(existsSync(path.join(repoRoot, media.image)), media.image).toBe(true);
+      }
     });
   });
 

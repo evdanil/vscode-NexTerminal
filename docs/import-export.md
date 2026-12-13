@@ -42,6 +42,13 @@ The first time Nexus starts on a machine with an importable `~/.ssh/config`, it 
 
 ## Import a Device List
 
+<details>
+<summary>Watch · Import a CSV and choose an export format</summary>
+
+![Pasting a CSV creates two profiles in Campus. Export for Sharing sanitizes a copy and Encrypted Backup retains saved credentials.](demos/import-export.gif)
+
+</details>
+
 Onboard a whole rack in one paste — feed it a CSV export or a plain list of hostnames and it creates the connections in bulk, with folders, ports, and usernames picked up from the columns. Duplicates are skipped and unparsable lines are reported with their line numbers instead of failing the batch.
 
 For everyone else — a spreadsheet export, a device inventory, or just a list of hostnames — choose **Paste Host List from Clipboard** or **Host List File…** (`.csv`, `.txt`, `.tsv`, up to 2 MB and 5,000 rows; anything beyond the row cap is reported, not silently dropped).
