@@ -6,6 +6,13 @@ automation that does not need a full script.
 
 ## Quick Start: Your First Macro
 
+<details>
+<summary>Watch · Send a command to the active terminal</summary>
+
+![A Send command macro includes a newline after ls. Its Run button lists the files in the active SSH tab.](../media/walkthrough/macros.gif)
+
+</details>
+
 1. Open the Nexus sidebar.
 2. Open **Terminal Macros**.
 3. Select **Add Macro From Template**.

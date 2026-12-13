@@ -16,8 +16,17 @@ vscode://sentriflow.vscode-nexterminal/<name>?id=<uuid>  # use profile id instea
 
 ## Open from a Terminal
 
+<details>
+<summary>Watch · Launch a named profile with code --open-url</summary>
+
+![The URI encodes the space in Project Shell as %20. Approving the URI opens a new shell tab.](demos/open-from-command-line.gif)
+
+</details>
+
 ```bash
 code --open-url "vscode://sentriflow.vscode-nexterminal/Production"
+# Encode spaces in a saved name such as Project Shell.
+code --open-url "vscode://sentriflow.vscode-nexterminal/Project%20Shell"
 ```
 
 > **Note:** Use `--open-url`, not `--file-uri` or `--folder-uri` — those open local files/folders and do not route to the extension's URI handler.

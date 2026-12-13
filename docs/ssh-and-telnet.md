@@ -14,6 +14,13 @@ After the connection succeeds, run **Nexus: Save Quick Connect as Profile…** f
 
 ## Add a Server
 
+<details>
+<summary>Watch · Save an SSH profile and connect</summary>
+
+![Edge Router connects to an isolated SSH server on port 2222 and lists its files.](../media/walkthrough/ssh-and-telnet.gif)
+
+</details>
+
 1. Click `+` (**Add Profile**) in the Connectivity Hub title bar and keep **Network Device Profile** as the profile type, or run `Nexus: Add Network Device Profile (SSH / Telnet)` from the command palette
 2. Enter host, port, username, and authentication details (password, private key, or SSH agent), or select an External Program auth profile under Advanced
 3. Optionally configure a proxy (SSH jump host, SOCKS5, or HTTP CONNECT) under the Proxy section — see [Jump Hosts and Proxies](#jump-hosts-and-proxies)
@@ -275,6 +282,13 @@ When an SSH session drops, Nexus disables terminal mouse-tracking, focus-reporti
 After an SSH session drops, press **R** to reconnect in the same tab or **Enter** to close it. Reconnecting keeps the visible output and scrollback and ignores late output from the old connection. If the initial connection fails, press any key to close the tab. Nexus ignores auto-trigger macros in both cases. Pasting and running a macro manually still behave like typing.
 
 ## Telnet
+
+<details>
+<summary>Watch · Configure a Telnet console</summary>
+
+![The Telnet profile uses a console server address and port 2001. Traffic is unencrypted.](demos/telnet.gif)
+
+</details>
 
 Set a server's **Protocol** to *Telnet* and it connects over raw telnet instead of SSH, for console servers, virtual-lab consoles, and gear that offers nothing else.
 

@@ -2,6 +2,13 @@
 
 Seven short, focused scripts that each demonstrate one facet of the scripting API. Copy any of them into your workspace's `.nexus/scripts/` directory to try them out.
 
+<details>
+<summary>Watch · Read the Hello example before running it</summary>
+
+![The Hello script waits for an SSH prompt, sends uname -a and reads the result up to the next prompt. The Scripts view lists it by name.](../../media/script-examples.gif)
+
+</details>
+
 | # | File | Pattern |
 |---|---|---|
 | 01 | [`01-hello.js`](./01-hello.js) | Basic `expect` / `sendLine` — the minimal shape of a script |

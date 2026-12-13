@@ -6,6 +6,13 @@ Download [vault-provider.cjs](../examples/external-credentials/vault-provider.cj
 
 ## Shared settings and secret format
 
+<details>
+<summary>Watch · Compare the three provider argument lists</summary>
+
+![The same External Program profile shows alternative arguments for Vault KV v2, AWS Secrets Manager and Azure Key Vault.](demos/vault-providers.gif)
+
+</details>
+
 In **Nexus → Settings → Auth Profiles → New Profile**, set:
 
 | Field | Value |

@@ -52,6 +52,13 @@ Large changes are welcome. Large *mixed* changes are the problem.
 
 ## Development setup
 
+<details>
+<summary>Watch · Check the production build and launch the extension</summary>
+
+![The build log confirms the bundle loads. Run Extension launches a Development Host where the Nexus sidebar offers Add Profile.](docs/demos/development.gif)
+
+</details>
+
 You need Node.js and a recent VS Code — this extension targets `^1.105.0`, whose desktop extension host runs **Node 22**, which is what the code is type-checked against (`@types/node` 22). CI and the release workflows run Node 22; use it for developing too. Packaging and publishing need it (`vsce` and `ovsx` require Node 22 or later); Node 20, past its end of life, still builds and tests.
 
 ```bash

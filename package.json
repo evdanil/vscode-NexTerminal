@@ -92,6 +92,113 @@
     "onCommand:nexus.localServer.start"
   ],
   "contributes": {
+    "walkthroughs": [
+      {
+        "id": "nexus.getStarted",
+        "title": "Get Started with Nexus Terminal",
+        "description": "Open a shell, connect over SSH and automate a task.",
+        "when": "!isWeb && isWorkspaceTrusted",
+        "steps": [
+          {
+            "id": "localShell",
+            "title": "Open your first terminal",
+            "description": "Give your shell a name and choose a VS Code terminal profile or a custom shell such as /bin/bash. Save it, then open Nexus in the Activity Bar. In the Connectivity Hub, right-click the profile and choose Open Local Shell.\n[Add Local Shell Profile](command:nexus.localShell.add)",
+            "completionEvents": [
+              "onCommand:nexus.localShell.add"
+            ],
+            "media": {
+              "image": "media/walkthrough/local-shells.gif",
+              "altText": "A Project Shell profile opens /bin/bash and prints a greeting."
+            }
+          },
+          {
+            "id": "connect",
+            "title": "Connect to a device",
+            "description": "For SSH, enter the host, port and username, then choose how to sign in. For a serial console, select the port and match the device’s baud rate. Save the profile and right-click it in the Connectivity Hub to connect.\n[Add Network Device Profile](command:nexus.server.add)\n[Add Serial Profile](command:nexus.serial.add)",
+            "completionEvents": [
+              "onCommand:nexus.server.add",
+              "onCommand:nexus.serial.add"
+            ],
+            "media": {
+              "image": "media/walkthrough/ssh-and-telnet.gif",
+              "altText": "A saved SSH profile connects to a lab router and lists its files."
+            }
+          },
+          {
+            "id": "files",
+            "title": "Browse files over SFTP",
+            "description": "Keep an SSH session open. Choose its server in Browse Files, then expand a folder in the Nexus File Explorer. Right-click a file to open or download it.\n[Browse Files](command:nexus.files.browse)",
+            "completionEvents": [
+              "onCommand:nexus.files.browse"
+            ],
+            "media": {
+              "image": "media/walkthrough/file-explorer.gif",
+              "altText": "The File Explorer shows the connected server’s home directory and the actions for a configuration file."
+            }
+          },
+          {
+            "id": "forwarding",
+            "title": "Forward a port through SSH",
+            "description": "Choose Local Forward. Keep the bind address at 127.0.0.1, pick a free local port and enter the destination host and port as seen from the SSH server. Assign the server, save, then right-click the tunnel in Port Forwarding and choose Start.\n[Add Tunnel](command:nexus.tunnel.add)",
+            "completionEvents": [
+              "onCommand:nexus.tunnel.add"
+            ],
+            "media": {
+              "image": "media/walkthrough/port-forwarding.gif",
+              "altText": "A local tunnel maps port 8443 to a dashboard on port 443 through the SSH server."
+            }
+          },
+          {
+            "id": "macros",
+            "title": "Save a command as a macro",
+            "description": "Choose Send command. Replace the sample with a command for your shell, such as ls, and keep the final newline to send Enter. Save, focus the intended terminal and press the play button in Terminal Macros.\n[Add Macro From Template](command:nexus.macro.addFromTemplate)",
+            "completionEvents": [
+              "onCommand:nexus.macro.addFromTemplate"
+            ],
+            "media": {
+              "image": "media/walkthrough/macros.gif",
+              "altText": "A Send command macro runs ls in the active SSH terminal."
+            }
+          },
+          {
+            "id": "scripts",
+            "title": "Wait for output in a script",
+            "description": "Choose a starter template and name your script. Use sendLine to send a command and expect to wait for a match. Review the code and save it, then focus the target terminal and press the play button in Scripts.\n[New Nexus Script](command:nexus.script.new)",
+            "completionEvents": [
+              "onCommand:nexus.script.new"
+            ],
+            "media": {
+              "image": "media/walkthrough/scripting.gif",
+              "altText": "A JavaScript script lists files over SSH and checks for an inventory file."
+            }
+          },
+          {
+            "id": "inventory",
+            "title": "Bring in your inventory",
+            "description": "Choose NetBox, EVE-NG, Proxmox, GNS3 or Containerlab. Pick a target folder and configure the source. Review the proposed additions, moves and removals before applying a sync.\n[Add Inventory Source](command:nexus.inventory.addSource)",
+            "completionEvents": [
+              "onCommand:nexus.inventory.addSource"
+            ],
+            "media": {
+              "image": "media/walkthrough/inventory.gif",
+              "altText": "The inventory provider picker opens a source form with a target folder and default SSH username."
+            }
+          },
+          {
+            "id": "settings",
+            "title": "Choose your defaults",
+            "description": "In Logging, choose whether to keep session transcripts and how to timestamp them. In SSH, review connection multiplexing to share one connection across terminals and SFTP. Reload the window after changing multiplexing.\n[Open Settings](command:nexus.settings.openPanel)",
+            "completionEvents": [
+              "onCommand:nexus.settings.openPanel"
+            ],
+            "media": {
+              "image": "media/walkthrough/settings.gif",
+              "altText": "The Settings panel shows transcript timestamp options in Logging and connection multiplexing in SSH."
+            }
+          }
+        ]
+      }
+    ],
     "viewsContainers": {
       "activitybar": [
         {

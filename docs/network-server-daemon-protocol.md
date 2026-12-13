@@ -162,6 +162,13 @@ Service ids are a closed set in this version; there is no registration method.
 
 ### 3.1 `list`
 
+<details>
+<summary>Watch · Trace a list request and response</summary>
+
+![After ready, the host sends list on stdin. Response ID 1 on stdout reports TFTP and DHCP stopped on ports 69 and 67.](demos/network-server-daemon-protocol.gif)
+
+</details>
+
 **Params:** none.
 **Result:** array of `ServerSnapshot` (§5.1), one per known service, including
 services that have never been started.
