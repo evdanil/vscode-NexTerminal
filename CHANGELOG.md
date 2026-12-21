@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.333] — 2026-12-21
+
+### Changed
+
+- Updated the bundled SOCKS proxy library and the third-party components in the native Local Shell and TFTP/DHCP helpers to their latest compatible releases. No change in behaviour is expected.
+
 ## [2.8.332] — 2026-12-21
 
 ### Fixed

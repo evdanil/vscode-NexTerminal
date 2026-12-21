@@ -1,0 +1,19 @@
+# Version updates for the workflow actions only. Nothing else proposes these:
+# they fell several majors behind, onto an end-of-life Node runtime, unnoticed.
+#
+# npm and cargo are left out on purpose. Security fixes for npm already arrive
+# as pull requests through the repository's Dependabot security updates, and
+# routine npm bumps need judgement a bot lacks: `ssh2` and `dhcp` carry local
+# patches (patches/), and `@types/vscode` / `@types/node` must not run ahead of
+# the VS Code and Node versions this extension supports.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
