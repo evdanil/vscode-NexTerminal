@@ -76,7 +76,7 @@ jobs:
       # Shallow is enough: nothing here reads history — only package.json at
       # HEAD, the head commit's message (from the event payload), and the
       # remote's tags.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Decide whether this push releases
         id: decide
@@ -138,7 +138,7 @@ jobs:
     outputs:
       created: ${{ steps.tag.outputs.created }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Create and push the release tag
         id: tag

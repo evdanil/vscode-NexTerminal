@@ -53,9 +53,9 @@ jobs:
             key: win32-arm64
             binary: nexus-local-pty.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -76,7 +76,7 @@ jobs:
       - name: Prepare artifact
         run: node scripts/collectLocalPtyArtifact.mjs "${{ matrix.target }}" "${{ matrix.key }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: local-pty-${{ matrix.key }}
           path: local-pty-dist
@@ -118,9 +118,9 @@ jobs:
             key: win32-arm64
             binary: nexus-network-server-daemon.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -141,7 +141,7 @@ jobs:
       - name: Prepare artifact
         run: node scripts/collectNetworkServerDaemonArtifact.mjs "${{ matrix.target }}" "${{ matrix.key }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: network-server-daemon-${{ matrix.key }}
           path: network-server-daemon-dist
@@ -154,7 +154,7 @@ jobs:
       # pushed tag ref.
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The same release-notes gate release.yml runs, against the same commit.
       # A v* tag starts this workflow and release.yml independently; without
@@ -164,21 +164,21 @@ jobs:
       - name: Validate release notes in CHANGELOG
         run: node scripts/extractReleaseNotes.mjs "${RELEASE_TAG#v}" "$RUNNER_TEMP/release-notes.md"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: local-pty-*
           path: native/local-pty-artifacts
           merge-multiple: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: network-server-daemon-*
           path: native/network-server-daemon-artifacts
           merge-multiple: true
 
-      # Not lower: @vscode/vsce 4, which packages the VSIX, and ovsx 1.4,
+      # Not lower: @vscode/vsce 4, which packages the VSIX, and ovsx 1.5,
       # which publishes it, both require Node >= 22.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

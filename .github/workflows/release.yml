@@ -58,9 +58,9 @@ jobs:
             key: win32-arm64
             binary: nexus-local-pty.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -81,7 +81,7 @@ jobs:
       - name: Prepare artifact
         run: node scripts/collectLocalPtyArtifact.mjs "${{ matrix.target }}" "${{ matrix.key }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: local-pty-${{ matrix.key }}
           path: local-pty-dist
@@ -122,9 +122,9 @@ jobs:
             key: win32-arm64
             binary: nexus-network-server-daemon.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -145,7 +145,7 @@ jobs:
       - name: Prepare artifact
         run: node scripts/collectNetworkServerDaemonArtifact.mjs "${{ matrix.target }}" "${{ matrix.key }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: network-server-daemon-${{ matrix.key }}
           path: network-server-daemon-dist
@@ -158,7 +158,7 @@ jobs:
       # pushed tag ref. Empty for workflow_dispatch (build-only runs).
       RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # ONE changelog, ONE set of release notes. Unreleased changes accumulate
       # in a single CHANGELOG entry headed with the version a release tags
@@ -187,13 +187,13 @@ jobs:
           fi
           node scripts/extractReleaseNotes.mjs "$version" "$RUNNER_TEMP/release-notes.md"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: local-pty-*
           path: native/local-pty-artifacts
           merge-multiple: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: network-server-daemon-*
           path: native/network-server-daemon-artifacts
@@ -201,7 +201,7 @@ jobs:
 
       # Not lower: @vscode/vsce 4, which packages and publishes the VSIX,
       # requires Node >= 22.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -261,7 +261,7 @@ jobs:
           echo "VSIX verification passed"
 
       - name: Upload VSIX artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vsix
           path: "*.vsix"
@@ -289,7 +289,7 @@ jobs:
 
       - name: Create GitHub Release
         if: env.RELEASE_TAG != ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           make_latest: ${{ steps.latest.outputs.make_latest }}
