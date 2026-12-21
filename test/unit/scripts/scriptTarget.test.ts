@@ -215,6 +215,31 @@ describe("scriptTarget / pickTarget", () => {
     expect(quickPickCalls).toHaveLength(0);
   });
 
+  it.each(["ssh", "telnet", "serial", "local"] as const)(
+    "asks which %s terminal to use when a profile id has two sessions, and respects cancellation",
+    async (kind) => {
+      resetPicker();
+      const rows = ["one", "two", "other"].map((id) => ({
+        id, terminalName: "same label", serverId: id === "other" ? "else" : "edge",
+        profileId: id === "other" ? "else" : "edge"
+      }));
+      // A different profile is named exactly like the requested id.
+      const profiles = [{ id: "edge", name: "Router" }, { id: "else", name: "edge" }];
+      const core = makeCore({
+        activeSessions: kind === "ssh" || kind === "telnet" ? rows.map((s) => ({ ...s, protocol: kind })) : [],
+        activeSerialSessions: kind === "serial" ? rows : [],
+        activeLocalShellSessions: kind === "local" ? rows : [],
+        servers: profiles, serialProfiles: profiles, localShellProfiles: profiles
+      });
+      const spec = makeDescriptor({ targetType: kind, targetProfile: "edge" });
+      expect(await pickTarget(spec, core)).toBeUndefined();
+      expect(quickPickCalls[0].items.map((i) => i.sessionId)).toEqual(["one", "two"]);
+      expect(quickPickCalls[0].items[0]).toMatchObject({ detail: expect.stringContaining("one") });
+      pickBySessionId = "two";
+      expect((await pickTarget(spec, core))?.id).toBe("two");
+    }
+  );
+
   it("surfaces QuickPick when @target-profile name matches multiple active sessions", async () => {
     resetPicker();
     pickBySessionId = "ssh2";

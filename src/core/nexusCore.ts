@@ -2595,23 +2595,45 @@ export class NexusCore {
     if (servers.length === 0 && folders.length === 0) {
       return;
     }
+    // A retry checks for duplicates in the live map. Keep rejected rows out
+    // of it, including updates to existing console ports.
+    const nextGroups = new Set(this.explicitGroups);
     for (const folder of folders) {
       const normalized = normalizeFolderPath(folder);
-      if (!normalized) {
-        continue;
+      if (!normalized) continue;
+      for (const ancestor of getAncestorPaths(normalized)) nextGroups.add(ancestor);
+    }
+    const addingGroups = nextGroups.size !== this.explicitGroups.size;
+    const publish = () => {
+      if (addingGroups) {
+        for (const group of nextGroups) this.explicitGroups.add(group);
       }
-      for (const ancestor of getAncestorPaths(normalized)) {
-        this.explicitGroups.add(ancestor);
+      for (const server of servers) this.servers.set(server.id, server);
+    };
+    let attemptedServers = false;
+    try {
+      if (addingGroups) await this.repository.saveGroups([...nextGroups]);
+      if (servers.length === 0) {
+        publish();
+      } else {
+        const staged = new Map(this.servers.entries());
+        for (const server of servers) staged.set(server.id, server);
+        attemptedServers = true;
+        await this.persistServers([...staged.values()], publish);
       }
-    }
-    if (folders.length > 0) {
-      await this.repository.saveGroups([...this.explicitGroups]);
-    }
-    for (const server of servers) {
-      this.servers.set(server.id, server);
-    }
-    if (servers.length > 0) {
-      await this.persistServers([...this.servers.values()]);
+    } catch (error) {
+      // Memento updates its cache before persistence settles. Restore even
+      // the rejected key so another write cannot flush the failed batch.
+      const restore: Promise<void>[] = [];
+      if (attemptedServers) restore.push(this.persistServers([...this.servers.values()]));
+      if (addingGroups) restore.push(this.repository.saveGroups([...this.explicitGroups]));
+      const results = await Promise.allSettled(restore);
+      const failures = results.filter((result) => result.status === "rejected");
+      if (failures.length) {
+        throw new AggregateError([error, ...failures.map((result) => result.reason)],
+          "The inventory update failed and previous settings could not be restored. Check profiles and folders after reloading.");
+      }
+      throw error;
     }
     this.emitChanged();
   }

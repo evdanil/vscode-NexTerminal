@@ -82,6 +82,8 @@ After a session disconnects, Reset and Clear grey out; Copy All stays enabled so
 
 Automatically log clean terminal output (ANSI codes stripped) to files with configurable rotation, for SSH, telnet and serial sessions. Per-profile toggle (**Log session transcript** on the server and serial forms). Local Shell and Local Server output is not logged — use Copy All to capture a run.
 
+Transcripts can include echoed secrets and device configurations. New transcript and diagnostic log files request mode `0600` on POSIX, even after rotation. Nexus requests `0700` for new log directories. Existing files and folders retain their permissions. On Windows, check the destination folder's access control list, especially on a shared drive.
+
 Each output line has a **local receive timestamp by default**, including milliseconds and a numeric UTC offset:
 
 ```text

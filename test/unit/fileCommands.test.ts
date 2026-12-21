@@ -3,6 +3,9 @@ import type { CommandContext } from "../../src/commands/types";
 import type { DirectoryEntry } from "../../src/services/sftp/sftpService";
 import { browseServerFiles, registerFileCommands } from "../../src/commands/fileCommands";
 import { FileTreeItem } from "../../src/ui/fileExplorerTreeProvider";
+import { lstat } from "node:fs/promises";
+
+vi.mock("node:fs/promises", () => ({ lstat: vi.fn() }));
 
 const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
 const mockExecuteCommand = vi.fn((..._args: unknown[]) => undefined);
@@ -68,7 +71,7 @@ vi.mock("vscode", () => ({
     joinPath: (base: { fsPath: string }, child: string) => ({ fsPath: `${base.fsPath}/${child}` })
   },
   ProgressLocation: { Notification: 15 },
-  FileType: { File: 1, Directory: 2 },
+  FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
   TreeItem: class {
     public id?: string;
     public tooltip?: string;
@@ -218,7 +221,7 @@ describe("fileCommands title bar actions", () => {
     expect(createFile).toBeDefined();
     await createFile!(undefined);
 
-    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/new.txt", expect.any(Buffer));
+    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/new.txt", Buffer.alloc(0), "create");
     expect(ctx.sftpService.invalidateCache).toHaveBeenCalledWith("srv-1", "/home");
     expect(ctx.fileExplorerProvider.refresh).toHaveBeenCalled();
     expect(mockBuildUri).toHaveBeenCalledWith("srv-1", "/home/new.txt");
@@ -255,6 +258,8 @@ describe("fileCommands title bar actions", () => {
     await createFile!(undefined);
 
     expect(mockShowErrorMessage).toHaveBeenCalledWith('Failed to create file "new.txt": permission denied');
+    expect(mockExecuteCommand).not.toHaveBeenCalled();
+    expect(ctx.fileExplorerProvider.refresh).not.toHaveBeenCalled();
   });
 
   it("upload surfaces SFTP errors to the user", async () => {
@@ -422,10 +427,10 @@ describe("fileCommands title bar actions", () => {
 
   it("T30 — upload rejects unsafe basenames before touching the server", async () => {
     const ctx = createContext();
-    // A backslash-bearing name would otherwise be path.posix.join'd straight
-    // into the remote path. The drag-drop path has always guarded this; the
-    // command path did not.
-    mockShowOpenDialog.mockResolvedValue([{ fsPath: "/tmp/evil\\name.txt" }]);
+    // Windows treats a backslash as a separator, so exercise the same
+    // basename guard with a NUL there. A backslash is a legal POSIX basename.
+    const unsafe = process.platform === "win32" ? "evil\0name.txt" : "evil\\name.txt";
+    mockShowOpenDialog.mockResolvedValue([{ fsPath: `/tmp/${unsafe}` }]);
     registerFileCommands(ctx);
 
     const upload = registeredCommands.get("nexus.files.upload");
@@ -433,14 +438,14 @@ describe("fileCommands title bar actions", () => {
 
     expect(ctx.sftpService.upload).not.toHaveBeenCalled();
     expect(mockShowErrorMessage).toHaveBeenCalledWith(
-      'Cannot upload "evil\\name.txt": name contains unsupported characters.'
+      `Cannot upload "${unsafe}": name contains unsupported characters.`
     );
     expect(mockShowWarningMessage).toHaveBeenCalledWith(
       "Upload completed with issues (uploaded 0, skipped 0, conflicts 0, failed 1, canceled 0)."
     );
   });
 
-  it("T31 — a UNC-blocked download destination gets the actionable message, not the generic one", async () => {
+  it.each(["transfer", "stat"])("T31 — a UNC block during %s gets one actionable message", async (stage) => {
     const ctx = createContext();
     const first = createFileTreeItem({
       entry: { name: "a.txt", isDirectory: false, isSymlink: false, size: 10, modifiedAt: 1700000000, permissions: 0o644 }
@@ -450,7 +455,10 @@ describe("fileCommands title bar actions", () => {
     });
     mockShowOpenDialog.mockResolvedValue([{ fsPath: "\\\\192.168.2.10\\share" }]);
     const vscode = await import("vscode");
-    vi.mocked(vscode.workspace.fs.stat).mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    vi.mocked(vscode.workspace.fs.stat).mockRejectedValue(Object.assign(new Error("blocked"), {
+      code: stage === "stat" ? "Unknown" : "ENOENT"
+    }));
+    vi.mocked(lstat).mockRejectedValue(Object.assign(new Error("blocked"), { code: "ERR_UNC_HOST_NOT_ALLOWED" }));
     ctx.sftpService.download = vi.fn(async () => {
       throw Object.assign(new Error("UNC host '192.168.2.10' access is not allowed"), {
         code: "ERR_UNC_HOST_NOT_ALLOWED"
@@ -462,6 +470,7 @@ describe("fileCommands title bar actions", () => {
     await download!(undefined, [first, second]);
 
     const errorMessages = mockShowErrorMessage.mock.calls.map((args) => String(args[0]));
+    if (stage === "stat") expect(ctx.sftpService.download).not.toHaveBeenCalled();
     expect(errorMessages.join("\n")).toContain('VS Code blocked access to network host "192.168.2.10"');
     // A policy block must not hide behind the generic per-file message.
     expect(errorMessages.some((message) => message.includes("Failed to download"))).toBe(false);
@@ -762,50 +771,67 @@ describe("fileCommands title bar actions", () => {
     expect(mockShowWarningMessage).toHaveBeenCalledWith("Download completed with issues (downloaded 1, skipped 0, conflicts 0, failed 1, canceled 0).");
   });
 
-  it("multi-download reports local overwrite cleanup failures and continues later items", async () => {
+  it("Overwrite All preserves unlike local targets and continues with later downloads", async () => {
     const ctx = createContext();
-    const first = createFileTreeItem({
-      entry: {
-        name: "a.txt",
-        isDirectory: false,
-        isSymlink: false,
-        size: 10,
-        modifiedAt: 1700000000,
-        permissions: 0o644,
-      },
-    });
-    const second = createFileTreeItem({
-      entry: {
-        name: "b.txt",
-        isDirectory: false,
-        isSymlink: false,
-        size: 10,
-        modifiedAt: 1700000000,
-        permissions: 0o644,
-      },
-    });
+    const items = ["a", "b", "c", "d", "e", "f", "g"].map((name) => createFileTreeItem({
+      entry: { name, isDirectory: name === "c" || name === "g", isSymlink: false, size: 10, modifiedAt: 0, permissions: 0o644 }
+    }));
     mockShowOpenDialog.mockResolvedValue([{ fsPath: "/downloads" }]);
-    mockShowWarningMessage.mockResolvedValue("Overwrite");
+    mockShowWarningMessage.mockResolvedValue("Overwrite All");
     const vscode = await import("vscode");
-    vi.mocked(vscode.workspace.fs.stat).mockImplementation(async (uri: any) => {
-      if (uri.fsPath.endsWith("/a.txt")) {
-        return { type: 2 } as any;
+    vi.mocked(vscode.workspace.fs.stat).mockImplementation(async (uri) => {
+      if (uri.fsPath.endsWith("/e")) throw Object.assign(new Error("missing"), { code: "FileNotFound" });
+      if (uri.fsPath.endsWith("/d")) throw Object.assign(new Error("cannot inspect"), { code: "NoPermissions" });
+      if (uri.fsPath.endsWith("/f") || uri.fsPath.endsWith("/g")) {
+        const type = uri.fsPath.endsWith("/f") ? vscode.FileType.File : vscode.FileType.Directory;
+        return { type: type | vscode.FileType.SymbolicLink, ctime: 0, mtime: 0, size: 10 };
       }
-      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      return { type: uri.fsPath.endsWith("/b") ? vscode.FileType.Directory : vscode.FileType.File,
+        ctime: 0, mtime: 0, size: 10 };
     });
-    vi.mocked(vscode.workspace.fs.delete).mockRejectedValue(new Error("local delete failed"));
     ctx.sftpService.download = vi.fn(async () => {});
     registerFileCommands(ctx);
+    await registeredCommands.get("nexus.files.download")!(undefined, items);
+    expect(vscode.workspace.fs.delete).not.toHaveBeenCalled();
+    expect(vscode.workspace.fs.createDirectory).not.toHaveBeenCalled();
+    expect(vi.mocked(ctx.sftpService.download).mock.calls.map((c) => c[1])).toEqual(["/home/a", "/home/e"]);
+    expect(mockShowErrorMessage).toHaveBeenCalledWith(expect.stringContaining("/downloads/b"));
+    expect(mockShowErrorMessage).toHaveBeenCalledWith(expect.stringContaining("/downloads/c"));
+    expect(mockShowWarningMessage).toHaveBeenCalledWith(
+      "Download completed with issues (downloaded 2, skipped 0, conflicts 5, failed 5, canceled 0)."
+    );
+  });
 
-    const download = registeredCommands.get("nexus.files.download");
-    expect(download).toBeDefined();
-    await download!(undefined, [first, second]);
-
-    expect(ctx.sftpService.download).toHaveBeenCalledTimes(1);
-    expect(ctx.sftpService.download).toHaveBeenCalledWith("srv-1", "/home/b.txt", "/downloads/b.txt");
-    expect(ctx.sftpService.download).not.toHaveBeenCalledWith("srv-1", "/home/a.txt", "/downloads/a.txt");
-    expect(mockShowErrorMessage).toHaveBeenCalledWith('Failed to prepare local target "a.txt": local delete failed');
-    expect(mockShowWarningMessage).toHaveBeenCalledWith("Download completed with issues (downloaded 1, skipped 0, conflicts 1, failed 1, canceled 0).");
+  it("keeps nested targets when their type differs or the stat fails", async () => {
+    const ctx = createContext();
+    const dir = createFileTreeItem({
+      entry: { name: "dir", isDirectory: true, isSymlink: false, size: 0, modifiedAt: 0, permissions: 0o755 }
+    });
+    const vscode = await import("vscode");
+    mockShowOpenDialog.mockResolvedValue([{ fsPath: "/downloads" }]);
+    mockShowWarningMessage.mockResolvedValue("Overwrite All");
+    vi.mocked(vscode.workspace.fs.createDirectory).mockResolvedValue(undefined);
+    vi.mocked(vscode.workspace.fs.stat).mockImplementation(async (uri) => {
+      if (uri.fsPath.endsWith("/blocked")) throw new Error("cannot inspect");
+      if (uri.fsPath.endsWith("/dir") || uri.fsPath.endsWith("/ok")) {
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      }
+      return { type: uri.fsPath.endsWith("/file") ? vscode.FileType.Directory : vscode.FileType.File,
+        ctime: 0, mtime: 0, size: 10 };
+    });
+    ctx.sftpService.readDirectory = vi.fn(async () => ["file", "folder", "blocked", "ok"].map((name) => ({
+      ...dir.entry, name, isDirectory: name === "folder"
+    })));
+    ctx.sftpService.download = vi.fn(async () => {});
+    registerFileCommands(ctx);
+    await registeredCommands.get("nexus.files.download")!(dir);
+    expect(vscode.workspace.fs.delete).not.toHaveBeenCalled();
+    expect(vscode.workspace.fs.createDirectory).toHaveBeenCalledTimes(1);
+    expect(ctx.sftpService.readDirectory).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(ctx.sftpService.download).mock.calls.map((c) => c[1])).toEqual(["/home/dir/ok"]);
+    expect(mockShowWarningMessage).toHaveBeenCalledWith(
+      "Download completed with issues (downloaded 1, skipped 0, conflicts 2, failed 3, canceled 0)."
+    );
   });
 
   it("copyPath ignores unsafe remote entry names instead of copying undefined", async () => {
@@ -1291,8 +1317,8 @@ describe("File Explorer toolbar vs directory row — the toolbar ids ignore the 
 
     await registeredCommands.get("nexus.files.createFile")!(focusedDir());
 
-    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/new.txt", expect.any(Buffer));
-    expect(ctx.sftpService.writeFile).not.toHaveBeenCalledWith("srv-1", "/home/logs/new.txt", expect.anything());
+    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/new.txt", Buffer.alloc(0), "create");
+    expect(ctx.sftpService.writeFile).not.toHaveBeenCalledWith("srv-1", "/home/logs/new.txt", Buffer.alloc(0), "create");
   });
 
   it("nexus.files.createDir (toolbar New Directory) creates in the explorer's current directory when handed the focused directory row (⊘ nests it in whichever directory was clicked last)", async () => {
@@ -1324,7 +1350,7 @@ describe("File Explorer toolbar vs directory row — the toolbar ids ignore the 
 
     await registeredCommands.get("nexus.files.createFileInDir")!(focusedDir());
 
-    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/logs/new.txt", expect.any(Buffer));
+    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/logs/new.txt", Buffer.alloc(0), "create");
   });
 
   it("nexus.files.createDirInDir (a directory's right-click New Directory) creates inside that directory", async () => {
@@ -1357,7 +1383,7 @@ describe("File Explorer toolbar vs directory row — the toolbar ids ignore the 
     await registeredCommands.get("nexus.files.createDirInDir")!();
     await registeredCommands.get("nexus.files.uploadToDir")!();
 
-    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/new.txt", expect.any(Buffer));
+    expect(ctx.sftpService.writeFile).toHaveBeenCalledWith("srv-1", "/home/new.txt", Buffer.alloc(0), "create");
     expect(ctx.sftpService.createDirectory).toHaveBeenCalledWith("srv-1", "/home/archive");
     expect(ctx.sftpService.upload).toHaveBeenCalledWith("srv-1", "/tmp/a.txt", "/home/a.txt");
   });

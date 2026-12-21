@@ -53,6 +53,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { TerminalLoggerFactory } from "../../src/logging/terminalLogger";
 import {
   createSessionTranscript,
   flushSessionTranscripts,
@@ -358,6 +359,28 @@ afterEach(async () => {
 });
 
 describe("session transcript failure paths", () => {
+  it("requests owner-only modes for new transcripts, diagnostics and every rotation", async () => {
+    const dir = makeTempDir();
+    const opens: Array<[string, unknown]> = [];
+    hooks.openSync = (...args: Parameters<typeof import("node:fs").openSync>) => {
+      opens.push([String(args[1]), args[2]]);
+      return hooks.actual!.openSync(...args);
+    };
+    const transcript = open(dir, "private", 80, 1);
+    transcript.write("x".repeat(160));
+    transcript.write("second line\n");
+    transcript.close();
+    await fullyClosed(transcript);
+    expect(opens.some(([flags]) => flags === "ax")).toBe(true);
+    expect(opens.some(([flags]) => flags === "a")).toBe(true);
+    const before = opens.length;
+    const log = new TerminalLoggerFactory(dir, { maxFileSizeBytes: 80, maxRotatedFiles: 1 }).create("terminal", "example");
+    log.log("x".repeat(160));
+    log.close();
+    expect(opens.length - before).toBeGreaterThanOrEqual(2);
+    for (const [, mode] of opens) expect(mode).toBe(0o600);
+  });
+
   /**
    * D1 — a failed write used to drop the batch it failed on *and* every batch
    * queued behind it. A transient EIO must cost a retry, not the session's log.

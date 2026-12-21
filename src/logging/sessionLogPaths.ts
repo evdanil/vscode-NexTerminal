@@ -16,7 +16,7 @@ export function resolveSessionLogDirectory(configured: string, fallback: string,
 function ensureChildDirectory(parent: string, name: string): string {
   const directory = path.join(parent, name);
   try {
-    mkdirSync(directory);
+    mkdirSync(directory, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
@@ -34,7 +34,7 @@ export interface ReservedTranscriptFile { filepath: string; fd: number; release(
 /** A family reservation survives the gap between rotating a basename and reopening it. */
 export function reserveTranscriptFile(root: string, relativePath: string): ReservedTranscriptFile {
   const relative = normalizeTranscriptRelativePath(relativePath);
-  mkdirSync(root, { recursive: true });
+  mkdirSync(root, { recursive: true, mode: 0o700 });
   const canonicalRoot = realpathSync(root);
   const parts = relative.split("/");
   const filename = parts.pop()!;
@@ -72,7 +72,7 @@ export function reserveTranscriptFile(root: string, relativePath: string): Reser
         release();
         continue;
       }
-      return { filepath, fd: openSync(filepath, "ax"), release };
+      return { filepath, fd: openSync(filepath, "ax", 0o600), release };
     } catch (error) {
       release();
       if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;

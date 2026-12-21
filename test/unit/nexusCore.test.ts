@@ -513,6 +513,67 @@ describe("NexusCore", () => {
     expect(changes[0]).toBe(2);
   });
 
+  it("does not publish a failed batch or let an unrelated save persist its rows", async () => {
+    const repository = new InMemoryConfigRepository();
+    const core = new NexusCore(repository);
+    await core.initialize();
+    await core.addGroup("Existing");
+    const old = { id: "old", name: "old", host: "old.example", port: 22, username: "ops",
+      authType: "password" as const, isHidden: false };
+    await core.addOrUpdateServer(old);
+    const incoming = { ...old, id: "new", host: "new.example", group: "Site/Access" };
+    const changed = vi.fn();
+    core.onDidChange(changed);
+    const mutation = vi.fn();
+    core.onDidMutateConnectionConfig(mutation);
+    // VS Code writes through to its shared cache before persistence settles.
+    const store = repository.saveServers.bind(repository);
+    vi.spyOn(repository, "saveServers").mockImplementationOnce(async (rows) => {
+      await store(rows);
+      throw new Error("storage unavailable");
+    });
+    await expect(core.addServersBatch([{ ...old, port: 2222 }, incoming], ["Site/Access"]))
+      .rejects.toThrow("storage unavailable");
+    expect(core.getServer("new")).toBeUndefined();
+    expect(core.getServer("old")?.port).toBe(22);
+    expect((await repository.getServers()).map((s) => [s.id, s.port])).toEqual([["old", 22]]);
+    expect(core.getSnapshot().explicitGroups).toEqual(["Existing"]);
+    expect(await repository.getGroups()).toEqual(["Existing"]);
+    expect(changed).not.toHaveBeenCalled();
+    expect(mutation).not.toHaveBeenCalled();
+    await core.addOrUpdateServer({ ...old, name: "renamed" });
+    expect((await repository.getServers()).map((s) => s.id)).toEqual(["old"]);
+    await core.addServersBatch([incoming], ["Site/Access"]);
+    expect(core.getServer("new")?.host).toBe("new.example");
+    expect(core.getSnapshot().explicitGroups).toContain("Site/Access");
+  });
+
+  it("does not expose uncommitted folders when the first batch write fails", async () => {
+    const repository = new InMemoryConfigRepository();
+    const core = new NexusCore(repository);
+    await core.initialize();
+    const store = repository.saveGroups.bind(repository);
+    vi.spyOn(repository, "saveGroups").mockImplementationOnce(async (groups) => {
+      await store(groups);
+      throw new Error("read only");
+    });
+    await expect(core.addServersBatch([], ["Site/Access"])).rejects.toThrow("read only");
+    expect(await repository.getGroups()).toEqual([]);
+    expect(core.getSnapshot().explicitGroups).toEqual([]);
+  });
+
+  it("reports a failed rollback and keeps unpublished rows out of the live inventory", async () => {
+    const repository = new InMemoryConfigRepository();
+    const core = new NexusCore(repository);
+    await core.initialize();
+    vi.spyOn(repository, "saveServers").mockRejectedValue(new Error("read only"));
+    await expect(core.addServersBatch([{
+      id: "new", name: "new", host: "new.example", port: 22, username: "ops", authType: "password", isHidden: false
+    }], ["Site"])).rejects.toThrow(/could not be restored/);
+    expect(await repository.getGroups()).toEqual([]);
+    expect(core.getSnapshot().servers).toEqual([]);
+  });
+
   it("addServersBatch is a no-op when given nothing", async () => {
     const repository = new InMemoryConfigRepository();
     const saveServersSpy = vi.spyOn(repository, "saveServers");

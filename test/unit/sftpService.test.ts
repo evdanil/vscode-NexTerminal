@@ -153,6 +153,10 @@ function installRemoteWriteModel(sftp: MockSftp, serverCreateMode = 0o644) {
       ? { mode: 0o666, flag: "w" }
       : optionsOrCallback) as { mode?: number; flag?: string } | undefined;
 
+    if (options?.flag === "wx" && modes.has(remotePath)) {
+      queueMicrotask(() => callback(new Error("file exists")));
+      return;
+    }
     openFile(remotePath, options?.flag ?? "w", options?.mode);
 
     if (stalled) {
@@ -966,11 +970,22 @@ describe("SftpService", () => {
     const remote = installRemoteWriteModel(sftp, 0o644);
 
     // Exactly the call fileCommands.ts's nexus.files.createFile makes.
-    await expect(service.writeFile("srv-1", "/remote/notes.txt", Buffer.alloc(0))).resolves.toBeUndefined();
+    await expect(service.writeFile("srv-1", "/remote/notes.txt", Buffer.alloc(0), "create")).resolves.toBeUndefined();
 
     expect(remote.modes.get("/remote/notes.txt")).toBe(0o644);
-    expect(remote.opens).toEqual([{ path: "/remote/notes.txt", flags: "w", attrs: undefined }]);
+    expect(remote.opens).toEqual([{ path: "/remote/notes.txt", flags: "wx", attrs: undefined }]);
     expect(sftp.createWriteStream).not.toHaveBeenCalled();
+  });
+
+  it("rejects a duplicate New File at OPEN, without truncating or retrying", async () => {
+    await service.connect(testServer);
+    const remote = installRemoteWriteModel(sftp);
+    remote.modes.set("/remote/running.cfg", 0o600);
+    await expect(service.writeFile("srv-1", "/remote/running.cfg", Buffer.alloc(0), "create"))
+      .rejects.toThrow("file exists");
+    expect(sftp.writeFile).toHaveBeenCalledTimes(1);
+    expect(remote.writes).toEqual([]);
+    expect(remote.modes.get("/remote/running.cfg")).toBe(0o600);
   });
 
   it("allows uploads to exceed the timeout while transfer progress continues", async () => {
