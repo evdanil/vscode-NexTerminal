@@ -1328,18 +1328,7 @@
       }
     ],
     "menus": {
-      "editor/title": [
-        {
-          "command": "nexus.authProfile.continueExternalApproval",
-          "when": "resourceScheme == nexus-credential-invocation",
-          "group": "navigation"
-        },
-        {
-          "command": "nexus.authProfile.cancelExternalApproval",
-          "when": "resourceScheme == nexus-credential-invocation",
-          "group": "navigation"
-        }
-      ],
+      "editor/title": [{"command": "nexus.authProfile.continueExternalApproval", "when": "resourceScheme == nexus-credential-invocation", "group": "navigation"}, {"command": "nexus.authProfile.cancelExternalApproval", "when": "resourceScheme == nexus-credential-invocation", "group": "navigation"}],
       "view/title": [
         {
           "command": "nexus.refresh",
@@ -2345,25 +2334,11 @@
         }
       ],
       "commandPalette": [
-        {
-          "command": "nexus.serial.openSendBox",
-          "when": "true"
-        },
-        {
-          "command": "nexus.serial.useDirectInput",
-          "when": "true"
-        },
-        {
-          "command": "nexus.authProfile.revokeExternalApprovals"
-        },
-        {
-          "command": "nexus.authProfile.continueExternalApproval",
-          "when": "resourceScheme == nexus-credential-invocation"
-        },
-        {
-          "command": "nexus.authProfile.cancelExternalApproval",
-          "when": "resourceScheme == nexus-credential-invocation"
-        },
+        { "command": "nexus.serial.openSendBox", "when": "true" },
+        { "command": "nexus.serial.useDirectInput", "when": "true" },
+        {"command": "nexus.authProfile.revokeExternalApprovals"},
+        {"command": "nexus.authProfile.continueExternalApproval", "when": "resourceScheme == nexus-credential-invocation"},
+        {"command": "nexus.authProfile.cancelExternalApproval", "when": "resourceScheme == nexus-credential-invocation"},
         {
           "command": "nexus.refresh",
           "when": "true"
@@ -3017,30 +2992,13 @@
         }
       ],
       "terminal/context": [
-        {
-          "command": "nexus.terminal.selectHighlightProfile",
-          "group": "nexus@5"
-        },
-        {
-          "command": "nexus.server.saveQuickConnectProfile",
-          "when": "nexus.quickConnectHasSavableTerminal",
-          "group": "nexus@7"
-        },
-        {
-          "command": "nexus.serial.openSendBox",
-          "group": "nexus@6"
-        }
+        { "command": "nexus.terminal.selectHighlightProfile", "group": "nexus@5" },
+        { "command": "nexus.server.saveQuickConnectProfile", "when": "nexus.quickConnectHasSavableTerminal", "group": "nexus@7" },
+        { "command": "nexus.serial.openSendBox", "group": "nexus@6" }
       ],
       "terminal/title/context": [
-        {
-          "command": "nexus.serial.openSendBox",
-          "group": "nexus@6"
-        },
-        {
-          "command": "nexus.server.saveQuickConnectProfile",
-          "when": "nexus.quickConnectHasSavableTerminal",
-          "group": "nexus@7"
-        },
+        { "command": "nexus.serial.openSendBox", "group": "nexus@6" },
+        { "command": "nexus.server.saveQuickConnectProfile", "when": "nexus.quickConnectHasSavableTerminal", "group": "nexus@7" },
         {
           "command": "nexus.terminal.selectHighlightProfile",
           "group": "nexus@5"
@@ -5079,11 +5037,7 @@
         },
         "nexus.logging.sessionTranscriptTimestamps": {
           "type": "string",
-          "enum": [
-            "local",
-            "utc",
-            "off"
-          ],
+          "enum": ["local", "utc", "off"],
           "enumDescriptions": [
             "Local date and time with milliseconds and a numeric UTC offset.",
             "UTC date and time with milliseconds and a Z suffix.",
@@ -5095,10 +5049,7 @@
         },
         "nexus.logging.sessionTranscriptLineEndings": {
           "type": "string",
-          "enum": [
-            "preserve",
-            "lf"
-          ],
+          "enum": ["preserve", "lf"],
           "enumDescriptions": [
             "Keep received line endings.",
             "Convert received CRLF to LF in saved transcripts, including when the device repeats the CR before the LF (CR CR LF)."
@@ -5239,10 +5190,7 @@
           "markdownDescription": "Enable regex-based pattern highlighting in SSH, telnet, serial, Local Shell and Local Server terminal output. Matches are coloured inline using ANSI SGR codes while respecting existing terminal colours."
         },
         "nexus.terminal.highlighting.defaultProfile": {
-          "type": [
-            "string",
-            "null"
-          ],
+          "type": ["string", "null"],
           "default": "default",
           "minLength": 1,
           "maxLength": 100,
@@ -5250,20 +5198,13 @@
           "markdownDescription": "ID of the highlight profile used by sessions that inherit the global default. Set to `null` for no default highlighting. Select profiles by name with Nexus: Edit Highlighting Rules. An explicit session selection overrides this default; a missing profile ID applies no rules."
         },
         "nexus.terminal.highlighting.profiles": {
-          "type": [
-            "array",
-            "null"
-          ],
+          "type": ["array", "null"],
           "default": null,
           "maxItems": 100,
           "order": 12,
           "items": {
             "type": "object",
-            "required": [
-              "id",
-              "name",
-              "rules"
-            ],
+            "required": ["id", "name", "rules"],
             "additionalProperties": false,
             "properties": {
               "id": {
@@ -5283,47 +5224,16 @@
                 "maxItems": 100,
                 "items": {
                   "type": "object",
-                  "required": [
-                    "pattern",
-                    "color"
-                  ],
+                  "required": ["pattern", "color"],
                   "properties": {
-                    "pattern": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 500
-                    },
-                    "color": {
-                      "type": "string",
-                      "pattern": "^(?:black|red|green|yellow|blue|magenta|cyan|white|brightBlack|brightRed|brightGreen|brightYellow|brightBlue|brightMagenta|brightCyan|brightWhite|3[0-7]|9[0-7]|38;5;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|38;2;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))$",
-                      "patternErrorMessage": "Use a colour name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255), or 38;2;R;G;B for a 24-bit colour (each 0–255).",
-                      "description": "Foreground colour: a name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255) or 38;2;R;G;B for 24-bit colour (each 0–255)."
-                    },
-                    "flags": {
-                      "type": "string",
-                      "default": "gi",
-                      "pattern": "^(?:gi|ig|g|i)?$"
-                    },
-                    "bold": {
-                      "type": "boolean",
-                      "default": false
-                    },
-                    "underline": {
-                      "type": "boolean",
-                      "default": false
-                    },
-                    "label": {
-                      "type": "string",
-                      "maxLength": 100
-                    },
-                    "description": {
-                      "type": "string",
-                      "maxLength": 500
-                    },
-                    "enabled": {
-                      "type": "boolean",
-                      "default": true
-                    }
+                    "pattern": { "type": "string", "minLength": 1, "maxLength": 500 },
+                    "color": { "type": "string", "pattern": "^(?:black|red|green|yellow|blue|magenta|cyan|white|brightBlack|brightRed|brightGreen|brightYellow|brightBlue|brightMagenta|brightCyan|brightWhite|3[0-7]|9[0-7]|38;5;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|38;2;(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]);(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]))$", "patternErrorMessage": "Use a colour name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255), or 38;2;R;G;B for a 24-bit colour (each 0–255).", "description": "Foreground colour: a name (red, brightCyan, …), a basic code 30–37 or 90–97, 38;5;N for a 256-colour index (N 0–255) or 38;2;R;G;B for 24-bit colour (each 0–255)." },
+                    "flags": { "type": "string", "default": "gi", "pattern": "^(?:gi|ig|g|i)?$" },
+                    "bold": { "type": "boolean", "default": false },
+                    "underline": { "type": "boolean", "default": false },
+                    "label": { "type": "string", "maxLength": 100 },
+                    "description": { "type": "string", "maxLength": 500 },
+                    "enabled": { "type": "boolean", "default": true }
                   }
                 }
               }
