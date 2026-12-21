@@ -64,7 +64,7 @@ class RotatingFileSessionLogger implements SessionLogger {
     private readonly outputTraceEnabled: OutputTraceProvider = () => false
   ) {
     this.currentSize = this.readCurrentSize();
-    this.fd = openSync(filepath, "a");
+    this.fd = openSync(filepath, "a", 0o600);
   }
 
   public logOutput(line: string): void {
@@ -130,7 +130,7 @@ class RotatingFileSessionLogger implements SessionLogger {
       }
     }
 
-    this.fd = openSync(this.filepath, "a");
+    this.fd = openSync(this.filepath, "a", 0o600);
   }
 }
 
@@ -144,7 +144,7 @@ export class TerminalLoggerFactory {
     outputTraceProvider?: OutputTraceProvider
   ) {
     this.baseDir = baseDir;
-    mkdirSync(this.baseDir, { recursive: true });
+    mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
     this.rotationProvider = typeof options === "function" ? options : () => options;
     // Default OFF: a caller that does not opt in never pays for the trace.
     this.outputTraceProvider = outputTraceProvider ?? (() => false);

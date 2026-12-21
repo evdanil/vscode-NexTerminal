@@ -516,9 +516,13 @@ export class SftpService {
    * has to be exact: nothing downstream would catch a write that silently moved
    * no bytes.
    */
-  public async writeFile(serverId: string, remotePath: string, content: Buffer): Promise<void> {
+  public async writeFile(
+    serverId: string, remotePath: string, content: Buffer, intent: "save" | "create" = "save"
+  ): Promise<void> {
     const session = this.getSession(serverId);
-    await this.putBufferPreservingMode(serverId, session, remotePath, content);
+    // Exclusive creation belongs on the server. A stat followed by a normal
+    // write would still truncate a file created between those requests.
+    await this.putBufferPreservingMode(serverId, session, remotePath, content, intent === "create" ? "wx" : "w");
     this.invalidateCache(serverId, parentDir(remotePath));
   }
 
@@ -1028,7 +1032,8 @@ export class SftpService {
     serverId: string,
     session: SftpSession,
     remotePath: string,
-    content: Buffer
+    content: Buffer,
+    flag: "w" | "wx" = "w"
   ): Promise<void> {
     const timeoutMs = this.commandTimeoutMs;
     return new Promise<void>((resolve, reject) => {
@@ -1055,7 +1060,7 @@ export class SftpService {
       }, timeoutMs);
 
       try {
-        session.sftp.writeFile(remotePath, content, { flag: "w" }, (error) => {
+        session.sftp.writeFile(remotePath, content, { flag }, (error) => {
           settle(error ?? undefined);
         });
       } catch (error) {

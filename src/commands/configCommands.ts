@@ -5,7 +5,8 @@ import { chmod } from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import type { NexusCore } from "../core/nexusCore";
-import type { AuthProfile, LocalShellProfile, ProxyConfig, ServerConfig, ServerOrigin, TunnelProfile, SerialProfile } from "../models/config";
+import { tunnelStartDescriptor } from "../models/startDescriptors";
+import type { ActiveTunnel, AuthProfile, LocalShellProfile, ProxyConfig, ServerConfig, ServerOrigin, TunnelProfile, SerialProfile } from "../models/config";
 import {
   authProfileNeedsServerKeyPath,
   authProfileOwnedCredentials,
@@ -251,6 +252,8 @@ export interface ConfigRuntimeHooks {
   stopTunnel(activeTunnelId: string): Promise<void>;
   /** Includes starts that own a listener but have not emitted to NexusCore yet. */
   activeTunnelIdForProfile(profileId: string): string | undefined;
+  /** The pool captures the multiplexing default at startup. */
+  multiplexingDefault?: boolean;
   closeSerialProfileTerminals(profileId: string): void;
   closeLocalShellProfileTerminals(profileId: string): void;
   closeQuickConnectTerminals?(): void;
@@ -282,7 +285,8 @@ export interface ConfigRuntimeHooks {
 interface RemovedProfileIds {
   servers: string[];
   tunnelProfiles: string[];
-  activeTunnels: Array<{ id: string; profileId: string; serverId: string }>;
+  activeTunnels: ActiveTunnel[];
+  tunnelStarts?: Map<string, string | undefined>;
   serial: string[];
   localShell: string[];
 }
@@ -292,6 +296,18 @@ function emptyRemovedProfileIds(): RemovedProfileIds {
 }
 
 const BULK_TEARDOWN_REPORT_MS = 10_000;
+
+function liveTunnelDescriptor(core: NexusCore, tunnel: ActiveTunnel, multiplexingDefault?: boolean): string | undefined {
+  const profile = core.getTunnel(tunnel.profileId);
+  const server = core.getServer(tunnel.serverId);
+  if (!profile || !server) return undefined;
+  return tunnelStartDescriptor(profile, server, {
+    mode: tunnel.connectionMode,
+    multiplexingDefault,
+    authProfileLookup: (id) => core.getAuthProfile(id),
+    serverLookup: (id) => core.getServer(id)
+  });
+}
 
 /** Run after the config lock: a reverse tunnel stop may wait on the network. */
 async function teardownRemovedProfiles(
@@ -306,6 +322,22 @@ async function teardownRemovedProfiles(
   const tunnelIds = new Set(ids.activeTunnels
     .filter((tunnel) => !core.getTunnel(tunnel.profileId) || !core.getServer(tunnel.serverId))
     .map((tunnel) => tunnel.id));
+  // Replace removes active rows, and a surviving listener emits no new
+  // start. Only restore the original listener if its route still matches.
+  // Never stop a different listener started while the import was running.
+  if (ids.tunnelStarts?.size) {
+    const registered = new Set(core.getSnapshot().activeTunnels.map((t) => t.profileId));
+    for (const tunnel of ids.activeTunnels) {
+      if (tunnelIds.has(tunnel.id) || runtime.activeTunnelIdForProfile(tunnel.profileId) !== tunnel.id) continue;
+      const before = ids.tunnelStarts.get(tunnel.id);
+      if (!before || before !== liveTunnelDescriptor(core, tunnel, runtime.multiplexingDefault)) {
+        tunnelIds.add(tunnel.id);
+      } else if (!registered.has(tunnel.profileId)) {
+        registered.add(tunnel.profileId);
+        core.registerTunnel(tunnel);
+      }
+    }
+  }
   for (const profileId of ids.tunnelProfiles) {
     if (core.getTunnel(profileId)) continue;
     const activeId = runtime.activeTunnelIdForProfile(profileId);
@@ -1660,8 +1692,7 @@ function checkClearPartSeal(backup: object, secrets: Record<string, unknown>): "
 }
 
 /**
- * The Replace-mode guard for the collections Replace clears only when the file
- * carries them (Codex P1 on PR #168). A carried list with entries of which NONE
+ * Guard non-empty lists before Replace clears local profiles. A list with entries of which NONE
  * can be imported would have its local counterpart deleted and nothing put in
  * its place, so it is named here and the import refused before anything is
  * removed. An EMPTY list is a deliberate answer — the backup of a machine with
@@ -1672,6 +1703,7 @@ function checkClearPartSeal(backup: object, secrets: Record<string, unknown>): "
  */
 function unusableCarriedCollections(data: NexusConfigExport): string[] {
   const carried: Array<[string, readonly unknown[] | undefined, (item: unknown) => boolean]> = [
+    ["network server", data.servers, validateServerConfig],
     ["Local Server", data.localServers, validateLocalServerConfig],
     ["saved TFTP profile", data.tftpProfiles, validateTftpConfigProfile],
     ["saved DHCP profile", data.dhcpProfiles, validateDhcpConfigProfile]
@@ -3961,7 +3993,7 @@ export function registerConfigCommands(
         {
           label: "Replace",
           description: "Replace profiles; overwrite backed-up .ssh and script files",
-          detail: "Open sessions for removed profiles will close. Extra local files are not deleted.",
+          detail: "Open sessions for removed profiles will close. Tunnels with changed routes or SSH connections will stop. Extra local files are not deleted.",
           value: "replace" as const
         }
       ],
@@ -4820,7 +4852,11 @@ export function registerConfigCommands(
       const externalIds = snapshot.authProfiles.filter(isExternalAuthProfile).map(profile => profile.id);
       if (externalIds.length) runtime?.revokeExternalCredentialApprovals?.(externalIds);
       removed.tunnelProfiles.push(...snapshot.tunnels.map(({ id }) => id));
-      removed.activeTunnels.push(...snapshot.activeTunnels.map(({ id, profileId, serverId }) => ({ id, profileId, serverId })));
+      // Settings writes above may have yielded while a tunnel started or stopped.
+      removed.activeTunnels.push(...core.getSnapshot().activeTunnels);
+      removed.tunnelStarts = new Map(removed.activeTunnels.map((tunnel) => [
+        tunnel.id, liveTunnelDescriptor(core, tunnel, runtime?.multiplexingDefault)
+      ]));
       for (const server of snapshot.servers) {
         // Tracked BEFORE the await: `removeServer` drops the record from memory
         // before it persists, so a rejected persist still leaves the server gone
@@ -5820,7 +5856,7 @@ export function registerConfigCommands(
           })
         : undefined;
       removed.tunnelProfiles.push(...snapshot.tunnels.map(({ id }) => id));
-      removed.activeTunnels.push(...snapshot.activeTunnels.map(({ id, profileId, serverId }) => ({ id, profileId, serverId })));
+      removed.activeTunnels.push(...snapshot.activeTunnels);
 
       // Delete all passwords/passphrases first (before removing servers)
       for (const server of snapshot.servers) {

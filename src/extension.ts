@@ -1638,6 +1638,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<NexusE
     teardownServerRuntime: (serverId, shouldAbort) => teardownServerRuntime(ctx, serverId, shouldAbort),
     stopTunnel: (activeTunnelId) => ctx.tunnelManager.stop(activeTunnelId),
     activeTunnelIdForProfile: (profileId) => ctx.tunnelManager.getActiveTunnelId(profileId),
+    multiplexingDefault: ctx.sshPool.multiplexingDefault,
     closeSerialProfileTerminals: (profileId) => closeSerialProfileTerminals(ctx, profileId),
     closeLocalShellProfileTerminals: (profileId) => closeLocalShellProfileTerminals(ctx, profileId),
     closeQuickConnectTerminals: () => quickConnect.closeAll(),

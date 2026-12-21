@@ -1009,7 +1009,7 @@ class FileSessionTranscript implements SessionTranscript {
 
   /** Take ownership of a descriptor for the live file. */
   private openFd(): void {
-    this.fd = openSync(this.filepath, "a");
+    this.fd = openSync(this.filepath, "a", 0o600);
   }
 
   /**

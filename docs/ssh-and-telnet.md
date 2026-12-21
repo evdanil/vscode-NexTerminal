@@ -265,7 +265,7 @@ Editing a jump host's connection settings (or its auth profile), or removing the
 
 Per-server toggle lets you disable multiplexing for devices that don't support multiple channels (e.g. Cisco).
 
-Automatic fallback to standalone connections handles channel failures transparently.
+If a server refuses another channel, Nexus can move the request to a standalone connection. A shared tunnel then follows that connection, so closing the original terminal leaves the tunnel running. If a shell stalls after login, closing its tab releases that tab's connection lease.
 
 ## If the Server Changes While Connecting
 

@@ -1,5 +1,6 @@
 import { showExternalCredentialError } from "../services/credentials/externalCredentialUi";
 import * as path from "node:path";
+import { lstat } from "node:fs/promises";
 import * as vscode from "vscode";
 import type { ServerConfig } from "../models/config";
 import type { DirectoryEntry, SftpService } from "../services/sftp/sftpService";
@@ -250,8 +251,20 @@ async function resolveUploadConflict(
 async function tryLocalStat(uri: vscode.Uri): Promise<vscode.FileStat | undefined> {
   try {
     return await vscode.workspace.fs.stat(uri);
-  } catch {
-    return undefined;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "FileNotFound" || code === "ENOENT") return undefined;
+    // VS Code can wrap a blocked network share as Unknown. Recover the
+    // original policy error for the existing once-per-host remedy, without
+    // treating an inconclusive check as permission to overwrite a file.
+    if (code === "Unknown" && getUNCHost(uri.fsPath)) {
+      try {
+        await lstat(uri.fsPath);
+      } catch (probeError) {
+        if (isUNCAccessError(probeError)) throw probeError;
+      }
+    }
+    throw error;
   }
 }
 
@@ -289,15 +302,36 @@ async function downloadItemToLocal(
   isDirectory: boolean,
   localUri: vscode.Uri,
   conflictState: { mode: ConflictMode },
-  summary: DownloadSummary
+  summary: DownloadSummary,
+  depth = 0
 ): Promise<void> {
   if (summary.canceled) {
     return;
   }
 
-  const existing = await tryLocalStat(localUri);
+  let existing: vscode.FileStat | undefined;
+  try {
+    existing = await tryLocalStat(localUri);
+  } catch (error) {
+    summary.failed += 1;
+    reportTransferFailure(summary.blockedUNCHosts, localUri.fsPath, error,
+      (message) => `Failed to inspect local target "${localUri.fsPath}": ${message}`);
+    return;
+  }
   if (existing) {
-    if (conflictState.mode !== "overwrite") {
+    // Overwrite All can replace files and merge directories. Never remove
+    // a different kind of object or follow a local link to make room.
+    if (existing.type !== (isDirectory ? vscode.FileType.Directory : vscode.FileType.File)) {
+      summary.conflicts += 1;
+      summary.failed += 1;
+      void vscode.window.showErrorMessage(
+        `Cannot download to "${localUri.fsPath}". The local item has a different type or is a link. Choose another folder.`
+      );
+      return;
+    }
+    // Nested directories merge without asking again. Their files still use
+    // the batch's normal conflict policy.
+    if ((!isDirectory || depth === 0) && conflictState.mode !== "overwrite") {
       const decision = await resolveDownloadConflict(localUri.fsPath, conflictState, summary);
       if (decision === "cancel") {
         summary.canceled = true;
@@ -309,21 +343,10 @@ async function downloadItemToLocal(
         return;
       }
     }
-    // If overwriting and types differ, remove the existing entry first
-    if (isDirectory !== ((existing.type & vscode.FileType.Directory) !== 0)) {
-      try {
-        await vscode.workspace.fs.delete(localUri, { recursive: true, useTrash: false });
-      } catch (error) {
-        summary.failed += 1;
-        const message = error instanceof Error ? error.message : String(error);
-        void vscode.window.showErrorMessage(`Failed to prepare local target "${path.basename(localUri.fsPath)}": ${message}`);
-        return;
-      }
-    }
   }
 
   if (isDirectory) {
-    await downloadDirectoryToLocal(sftp, serverId, remotePath, localUri, conflictState, summary, 0);
+    await downloadDirectoryToLocal(sftp, serverId, remotePath, localUri, conflictState, summary, depth);
   } else {
     try {
       await sftp.download(serverId, remotePath, localUri.fsPath);
@@ -387,37 +410,7 @@ async function downloadDirectoryToLocal(
       continue;
     }
     const childLocal = vscode.Uri.joinPath(localDir, entry.name);
-    if (entry.isDirectory) {
-      await downloadDirectoryToLocal(sftp, serverId, childRemote, childLocal, conflictState, summary, depth + 1);
-    } else {
-      const existing = await tryLocalStat(childLocal);
-      if (existing) {
-        if (conflictState.mode !== "overwrite") {
-          const decision = await resolveDownloadConflict(childLocal.fsPath, conflictState, summary);
-          if (decision === "cancel") {
-            summary.canceled = true;
-            summary.canceledCount += 1;
-            return;
-          }
-          if (decision === "skip") {
-            summary.skipped += 1;
-            continue;
-          }
-        }
-      }
-      try {
-        await sftp.download(serverId, childRemote, childLocal.fsPath);
-        summary.downloaded += 1;
-      } catch (error) {
-        summary.failed += 1;
-        reportTransferFailure(
-          summary.blockedUNCHosts,
-          childLocal.fsPath,
-          error,
-          (message) => `Failed to download "${entry.name}": ${message}`
-        );
-      }
-    }
+    await downloadItemToLocal(sftp, serverId, childRemote, entry.isDirectory, childLocal, conflictState, summary, depth + 1);
   }
 }
 
@@ -567,7 +560,7 @@ export function registerFileCommands(ctx: CommandContext): vscode.Disposable[] {
     }
     try {
       const newFilePath = path.posix.join(target.dirPath, name);
-      await ctx.sftpService.writeFile(target.serverId, newFilePath, Buffer.alloc(0));
+      await ctx.sftpService.writeFile(target.serverId, newFilePath, Buffer.alloc(0), "create");
       ctx.sftpService.invalidateCache(target.serverId, target.dirPath);
       ctx.fileExplorerProvider.refresh();
       const uri = buildUri(target.serverId, newFilePath);

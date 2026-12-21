@@ -409,6 +409,8 @@ function liveProfileRuntime(core: NexusCore) {
       if (!shouldAbort?.()) live.servers.delete(id);
     },
     stopTunnel: async (id: string) => { live.tunnels.delete(id); },
+    activeTunnelIdForProfile: (id: string) =>
+      id === "tunnel-1" && live.tunnels.has("active-tunnel-1") ? "active-tunnel-1" : undefined,
     closeSerialProfileTerminals: (id: string) => { live.serial.delete(id); },
     closeLocalShellProfileTerminals: (id: string) => { live.shells.delete(id); }
   };
@@ -1113,12 +1115,28 @@ describe("Replace keeps a removed server's saved secrets only when its endpoint 
     expect(await savedSecrets(dest)).toEqual(GONE);
   });
 
-  it("a same-endpoint record that cannot be imported does not keep them either", async () => {
+  it("refuses Replace before clearing profiles or credentials when every server is unusable", async () => {
     const dest = await destWithSavedSecrets();
+    const original = dest.core.getServer("srv-1");
+    const refusal = await runImportAllowingRefusal(dest, unsealedJson([makeServer({ ...LOCAL_ENDPOINT, name: "" })]), "replace");
+    expect(dest.core.getServer("srv-1")).toEqual(original);
+    expect(await savedSecrets(dest)).toEqual(KEPT);
+    expect(refusal).toContain("network server list");
+  });
 
-    // Same endpoint, but no name: validation skips it, so nothing re-creates srv-1.
-    await runImport(dest, unsealedJson([makeServer({ ...LOCAL_ENDPOINT, name: "" })]), "replace");
+  it("still clears a skipped server's secrets when another record is importable", async () => {
+    const dest = await destWithSavedSecrets();
+    await runImport(dest, unsealedJson([
+      makeServer({ ...LOCAL_ENDPOINT, name: "" }), makeServer({ id: "other", name: "Other" })
+    ]), "replace");
+    expect(dest.core.getServer("other")).toBeDefined();
+    expect(dest.core.getServer("srv-1")).toBeUndefined();
+    expect(await savedSecrets(dest)).toEqual(GONE);
+  });
 
+  it("an explicitly empty server list still clears profiles and their secrets on Replace", async () => {
+    const dest = await destWithSavedSecrets();
+    await runImport(dest, unsealedJson([]), "replace");
     expect(dest.core.getServer("srv-1")).toBeUndefined();
     expect(await savedSecrets(dest)).toEqual(GONE);
   });
@@ -2220,8 +2238,38 @@ describe("bulk removal closes runtime owned by deleted profiles", () => {
 
     expect(live.servers).toEqual(new Set(["srv-1"]));
     expect(live.tunnels).toEqual(new Set(["active-tunnel-1"]));
+    expect(machine.core.getSnapshot().activeTunnels.map((t) => t.id)).toEqual(["active-tunnel-1"]);
+    machine.core.updateTunnelTraffic("active-tunnel-1", 100, 200);
+    expect(machine.core.getSnapshot().activeTunnels[0]).toMatchObject({ bytesIn: 100, bytesOut: 200 });
     expect(live.serial).toEqual(new Set(["serial-1"]));
     expect(live.shells).toEqual(new Set(["sh-1"]));
+  });
+
+  it.each([
+    ["destination", makeServer(), makeTunnel({ remotePort: 443 })],
+    ["SSH endpoint", makeServer({ host: "other.example" }), makeTunnel()],
+    ["login", makeServer({ username: "another" }), makeTunnel()]
+  ] as const)("Replace stops the original listener when the %s changes under the same IDs", async (_, server, tunnel) => {
+    const { machine, runtime, live } = await populatedMachine();
+    const stop = vi.spyOn(runtime, "stopTunnel");
+    await runImport(machine, backupJson({ servers: [server], tunnels: [tunnel] }, {}), "replace", runtime);
+    expect(stop).toHaveBeenCalledExactlyOnceWith("active-tunnel-1");
+    expect(live.tunnels.size).toBe(0);
+    expect(machine.core.getSnapshot().activeTunnels).toEqual([]);
+  });
+
+  it("Replace preserves a live tunnel across display-only renames", async () => {
+    const { machine, runtime } = await populatedMachine();
+    const backup = backupJson({ servers: [makeServer({ name: "New name" })], tunnels: [makeTunnel({ name: "Renamed" })] }, {});
+    await runImport(machine, backup, "replace", runtime);
+    expect(machine.core.getSnapshot().activeTunnels.map((t) => t.id)).toEqual(["active-tunnel-1"]);
+  });
+
+  it.each([undefined, "new-tunnel"])("Replace never revives an old listener when the current id is %s", async (current) => {
+    const { machine, runtime } = await populatedMachine();
+    const backup = backupJson({ servers: [makeServer()], tunnels: [makeTunnel()] }, {});
+    await runImport(machine, backup, "replace", { ...runtime, activeTunnelIdForProfile: () => current });
+    expect(machine.core.getSnapshot().activeTunnels).toEqual([]);
   });
 
   it("Replace stops a removed tunnel even when its server survives", async () => {
@@ -2254,6 +2302,7 @@ describe("bulk removal closes runtime owned by deleted profiles", () => {
     const choices = mockShowQuickPick.mock.calls[1]?.[0] as Array<{ label: string; detail: string }>;
     const replace = choices.find((choice) => choice.label === "Replace");
     expect(replace?.detail).toContain("Open sessions for removed profiles will close");
+    expect(replace?.detail).toContain("Tunnels with changed routes or SSH connections will stop");
   });
 });
 

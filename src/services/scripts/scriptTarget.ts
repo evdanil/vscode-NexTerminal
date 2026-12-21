@@ -13,6 +13,9 @@ export interface ScriptTargetDescriptor {
 interface SessionPickItem extends vscode.QuickPickItem {
   sessionId: string;
   targetKind: ScriptTargetType;
+  profileId: string;
+  profileName: string;
+  session: ScriptTargetSession;
 }
 
 type ScriptTargetSession = ActiveSession | ActiveSerialSession | ActiveLocalShellSession;
@@ -21,18 +24,14 @@ type ScriptTargetSession = ActiveSession | ActiveSerialSession | ActiveLocalShel
  * Resolve which active session a script should bind to.
  *
  * Order of resolution:
- *   1. Filter candidates by `descriptor.targetType` (ssh | serial | undefined = both).
+ *   1. Filter candidates by the requested transport, if any.
  *   2. If **no candidates match** after filtering, show an informative error message
  *      (prior behaviour was a silent `undefined` return, which made "Run" appear to
  *      do nothing at all).
  *   3. If `descriptor.targetProfile` is set:
- *        a. Match by profile/server **id** first (exact match → auto-pick).
- *        b. Then match by profile/server **name**.
- *           - If exactly one session matches the name → auto-pick it.
- *           - If multiple sessions match the same name (servers / profiles can share names) →
- *             show the QuickPick narrowed to those ambiguous matches rather than silently
- *             picking the first. This avoids the "wrong router" surprise.
- *           - If no sessions match the name → fall through to the full candidate picker.
+ *        a. Collect every eligible session with that profile id.
+ *        b. Only if none match by id, collect sessions matching the name.
+ *        c. Auto-pick a unique match, ask on ambiguity, or show all if none match.
  *   4. Otherwise present a QuickPick — always, even with a single candidate. Showing
  *      the picker confirms to the user WHICH terminal the script will drive, which is
  *      the overwhelming UX complaint when multiple are open. When exactly one session
@@ -124,81 +123,38 @@ export async function pickTarget(
       })
     : [];
 
-  // Try profile pre-select before showing the picker.
-  if (descriptor.targetProfile) {
-    // Match by id first (unambiguous — servers / profiles can share names but ids are unique).
-    const sshById = [...sshCandidates, ...telnetCandidates].find((c) => c.serverId === descriptor.targetProfile);
-    if (sshById) return sshById.session;
-    const serialById = serialCandidates.find((c) => c.profileId === descriptor.targetProfile);
-    if (serialById) return serialById.session;
-    const localById = localCandidates.find((c) => c.profileId === descriptor.targetProfile);
-    if (localById) return localById.session;
-
-    // Fall back to name — collect *all* matches. If exactly one, auto-pick; otherwise show
-    // a narrowed QuickPick so the user can disambiguate.
-    const sshByName = [...sshCandidates, ...telnetCandidates].filter((c) => c.serverName === descriptor.targetProfile);
-    const serialByName = serialCandidates.filter((c) => c.profileName === descriptor.targetProfile);
-    const localByName = localCandidates.filter((c) => c.profileName === descriptor.targetProfile);
-    const nameMatches = sshByName.length + serialByName.length + localByName.length;
-    if (nameMatches === 1) {
-      return (sshByName[0]?.session ?? serialByName[0]?.session ?? localByName[0]?.session) as ScriptTargetSession;
-    }
-    if (nameMatches > 1) {
-      const narrowed: Array<SessionPickItem & { session: ScriptTargetSession }> = [
-        ...sshByName.map((c) => ({
-          label: c.label,
-          description: c.description,
-          sessionId: c.session.id,
-          targetKind: c.kind,
-          session: c.session
-        })),
-        ...serialByName.map((c) => ({
-          label: c.label,
-          description: c.description,
-          sessionId: c.session.id,
-          targetKind: "serial" as const,
-          session: c.session
-        })),
-        ...localByName.map((c) => ({
-          label: c.label,
-          description: c.description,
-          sessionId: c.session.id,
-          targetKind: "local" as const,
-          session: c.session
-        }))
-      ];
-      const picked = (await vscode.window.showQuickPick(narrowed, {
-        placeHolder: `Multiple sessions match "${descriptor.targetProfile}" — choose one`,
-        matchOnDescription: true
-      })) as (SessionPickItem & { session: ScriptTargetSession }) | undefined;
-      return picked?.session;
-    }
-    // No matches — fall through to the full candidate picker.
-  }
-
-  const combined: Array<SessionPickItem & { session: ScriptTargetSession }> = [
+  const combined: SessionPickItem[] = [
     ...[...sshCandidates, ...telnetCandidates].map((c) => ({
       label: c.label,
       description: c.description,
       sessionId: c.session.id,
       targetKind: c.kind,
+      profileId: c.serverId,
+      profileName: c.serverName,
       session: c.session
     })),
-    ...serialCandidates.map((c) => ({
-      label: c.label,
-      description: c.description,
-      sessionId: c.session.id,
-      targetKind: "serial" as const,
-      session: c.session
-    })),
-    ...localCandidates.map((c) => ({
-      label: c.label,
-      description: c.description,
-      sessionId: c.session.id,
-      targetKind: "local" as const,
-      session: c.session
-    }))
+    ...serialCandidates.map((c) => ({ ...c, sessionId: c.session.id, targetKind: "serial" as const })),
+    ...localCandidates.map((c) => ({ ...c, sessionId: c.session.id, targetKind: "local" as const }))
   ];
+
+  // A profile id identifies a configuration. Several live shells can share it.
+  if (descriptor.targetProfile) {
+    const byId = combined.filter((c) => c.profileId === descriptor.targetProfile);
+    const matches = byId.length ? byId : combined.filter((c) => c.profileName === descriptor.targetProfile);
+    if (matches.length === 1) return matches[0].session;
+    if (matches.length > 1) {
+      const choices = matches.map((item) => ({
+        ...item,
+        detail: `Opened ${new Date(item.session.startedAt).toLocaleString()} • Session ${item.sessionId}`
+      }));
+      const picked = await vscode.window.showQuickPick(choices, {
+        placeHolder: `Multiple sessions match "${descriptor.targetProfile}" — choose one`,
+        matchOnDescription: true,
+        matchOnDetail: true
+      });
+      return picked?.session;
+    }
+  }
 
   if (combined.length === 0) {
     const kind = descriptor.targetType ?? "SSH, Telnet, Serial, or Local Shell";
@@ -218,9 +174,9 @@ export async function pickTarget(
     return undefined;
   }
 
-  const picked = (await vscode.window.showQuickPick(combined, {
+  const picked = await vscode.window.showQuickPick(combined, {
     placeHolder: `Run "${descriptor.displayName}" against which session?`,
     matchOnDescription: true
-  })) as (SessionPickItem & { session: ScriptTargetSession }) | undefined;
+  });
   return picked?.session;
 }

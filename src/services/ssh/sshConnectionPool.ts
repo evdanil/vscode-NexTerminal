@@ -189,7 +189,7 @@ function awaitWithSignals<T>(promise: Promise<T>, signals: Array<AbortSignal | u
 class PooledSshConnection implements SshConnection {
   public readonly execCommand?: NonNullable<SshConnection["execCommand"]>;
   private disposed = false;
-  private readonly closeUnsubscribes: Array<() => void> = [];
+  private readonly closeSubscriptions = new Set<{ bind: () => void; detach: () => void }>();
   private fallbackConnection?: SshConnection;
   private fallbackUsed = false;
   private pooledReleased = false;
@@ -372,14 +372,32 @@ class PooledSshConnection implements SshConnection {
 
   public onClose(listener: () => void): () => void {
     this.assertNotDisposed();
-    const unsub = this.active.onClose(listener);
-    this.closeUnsubscribes.push(unsub);
-    return () => {
-      const idx = this.closeUnsubscribes.indexOf(unsub);
-      if (idx >= 0) {
-        this.closeUnsubscribes.splice(idx, 1);
+    // A tunnel subscribes before opening its first channel. Its close event
+    // must follow the lease if that open moves to a standalone transport.
+    let unsubscribe: (() => void) | undefined;
+    const subscription = {
+      bind: (): void => {
+        if (!this.closeSubscriptions.has(subscription)) return;
+        subscription.detach();
+        const source = this.active;
+        const off = source.onClose(() => {
+          if (source === this.active && this.closeSubscriptions.has(subscription)) listener();
+        });
+        // A transport that already closed can invoke the callback inline.
+        // It may have disposed this lease before onClose returned.
+        if (this.closeSubscriptions.has(subscription)) unsubscribe = off;
+        else off();
+      },
+      detach: (): void => {
+        const off = unsubscribe;
+        unsubscribe = undefined;
+        off?.();
       }
-      unsub();
+    };
+    this.closeSubscriptions.add(subscription);
+    subscription.bind();
+    return () => {
+      if (this.closeSubscriptions.delete(subscription)) subscription.detach();
     };
   }
 
@@ -392,10 +410,9 @@ class PooledSshConnection implements SshConnection {
       return;
     }
     this.disposed = true;
-    for (const unsub of this.closeUnsubscribes) {
-      unsub();
-    }
-    this.closeUnsubscribes.length = 0;
+    const subscriptions = [...this.closeSubscriptions];
+    this.closeSubscriptions.clear();
+    for (const subscription of subscriptions) subscription.detach();
     this.onRelease();
   }
 
@@ -474,7 +491,11 @@ class PooledSshConnection implements SshConnection {
       // releasing can run arbitrary close handlers that dispose this lease, and
       // that dispose must then close the fallback rather than a stale release.
       this.onRelease = () => this.fallbackConnection?.dispose();
-      this.releasePooledOnce();
+      try {
+        for (const subscription of [...this.closeSubscriptions]) subscription.bind();
+      } finally {
+        this.releasePooledOnce();
+      }
       return this.fallbackConnection;
     } catch (error) {
       this.fallbackUsed = true; // prevent retries

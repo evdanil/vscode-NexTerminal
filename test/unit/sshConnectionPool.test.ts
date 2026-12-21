@@ -1310,6 +1310,54 @@ describe("SshConnectionPool", () => {
     expect(f.connect).toHaveBeenCalledTimes(1);
   });
 
+  it("a tunnel close listener follows its lease after a channel-limit fallback", async () => {
+    const pooled = createMockConnection();
+    const fallback = createMockConnection();
+    const pool = new SshConnectionPool(createMockFactory([pooled, fallback]), { enabled: true, idleTimeoutMs: 5000 });
+    const terminal = await pool.connect(testServer);
+    const tunnel = await pool.connect(testServer);
+    const onClose = vi.fn();
+    const removed = vi.fn();
+    const unsubscribe = tunnel.onClose(onClose);
+    const remove = tunnel.onClose(removed);
+    remove();
+    const oldHandlers = [...pooled.closeListeners];
+    vi.mocked(pooled.openDirectTcp).mockRejectedValueOnce(Object.assign(new Error("Channel open failure"), { reason: 4 }));
+    await tunnel.openDirectTcp("127.0.0.1", 443);
+    expect(fallback.openDirectTcp).toHaveBeenCalledTimes(1);
+    terminal.dispose();
+    expect(pooled.dispose).toHaveBeenCalled();
+    for (const handler of oldHandlers) handler();
+    expect(onClose).not.toHaveBeenCalled();
+    fallback.fireClose();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(removed).not.toHaveBeenCalled();
+    unsubscribe();
+    expect(fallback.closeListeners.size).toBe(0);
+    tunnel.dispose();
+    pool.dispose();
+  });
+
+  it("handles an already closed fallback that synchronously disposes the lease on subscription", async () => {
+    const pooled = createMockConnection();
+    const fallback = createMockConnection();
+    const pool = new SshConnectionPool(createMockFactory([pooled, fallback]), { enabled: true, idleTimeoutMs: 5000 });
+    const terminal = await pool.connect(testServer);
+    const tunnel = await pool.connect(testServer);
+    const detach = vi.fn();
+    fallback.onClose = vi.fn((notify) => { notify(); return detach; });
+    tunnel.onClose(() => tunnel.dispose());
+    vi.mocked(pooled.openDirectTcp).mockRejectedValueOnce(Object.assign(new Error("Channel open failure"), { reason: 4 }));
+    await expect(tunnel.openDirectTcp("127.0.0.1", 443)).rejects.toThrow("disposed");
+    expect(detach).toHaveBeenCalledTimes(1);
+    expect(fallback.dispose).toHaveBeenCalledTimes(1);
+    expect(fallback.openDirectTcp).not.toHaveBeenCalled();
+    expect(pooled.dispose).not.toHaveBeenCalled();
+    terminal.dispose();
+    expect(pooled.dispose).toHaveBeenCalledTimes(1);
+    pool.dispose();
+  });
+
   it("fallback properly cleans up: standalone disposed on lease dispose, pooled survives for other leases", async () => {
     const pooledConn = createMockConnection();
     let pooledShellCalls = 0;

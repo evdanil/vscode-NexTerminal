@@ -120,6 +120,42 @@ describe("SshPty", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["close", "shutdown"] as const)("releases a pending shell lease immediately on %s", async (action) => {
+    const late = new PassThrough();
+    const { connection } = createConnection(late);
+    const pending = deferred<PassThrough>();
+    connection.openShell.mockReturnValue(pending.promise);
+    const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn() };
+    const logger = { log: vi.fn(), logOutput: vi.fn(), close: vi.fn() };
+    const pty = new SshPty(makeServer(), { connect: vi.fn().mockResolvedValue(connection) }, callbacks, logger);
+    pty.open();
+    await flushAsync();
+    expect(connection.openShell).toHaveBeenCalledTimes(1);
+    if (action === "close") pty.close();
+    else pty.markShuttingDown("reload");
+    expect(connection.dispose).toHaveBeenCalledTimes(1);
+    pending.resolve(late);
+    await flushAsync();
+    expect(late.destroyed).toBe(true);
+    expect(callbacks.onSessionOpened).not.toHaveBeenCalled();
+    pty.dispose();
+    expect(connection.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a rejected shell once and allows normal terminal disposal", async () => {
+    const { connection } = createConnection(new PassThrough());
+    connection.openShell.mockRejectedValue(new Error("shell refused"));
+    const callbacks = { onSessionOpened: vi.fn(), onSessionClosed: vi.fn() };
+    const logger = { log: vi.fn(), logOutput: vi.fn(), close: vi.fn() };
+    const pty = new SshPty(makeServer(), { connect: vi.fn().mockResolvedValue(connection) }, callbacks, logger);
+    pty.open();
+    await flushAsync();
+    expect(connection.dispose).toHaveBeenCalledTimes(1);
+    expect(callbacks.onSessionOpened).not.toHaveBeenCalled();
+    pty.dispose();
+    expect(connection.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("writes pre-auth banner to terminal with CRLF normalization", async () => {
     const stream = new PassThrough();
     const connection = {

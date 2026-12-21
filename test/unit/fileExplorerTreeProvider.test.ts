@@ -1,3 +1,4 @@
+import { join as localPath } from "node:path";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 // The drag-drop upload path reads the LOCAL side through node:fs, not
@@ -1006,7 +1007,7 @@ describe("FileExplorerTreeProvider", () => {
       expect(sftp.createDirectory).toHaveBeenCalledWith("srv-1", "/home/dev/subdir/mydir");
       expect(sftp.upload).toHaveBeenCalledWith(
         "srv-1",
-        "/tmp/mydir/nested.txt",
+        localPath("/tmp/mydir", "nested.txt"),
         "/home/dev/subdir/mydir/nested.txt"
       );
     });
@@ -1355,10 +1356,10 @@ describe("FileExplorerTreeProvider", () => {
 
       await dropUriList("file:///tmp/mydir");
 
-      expect(diagnosticsText()).toContain("/tmp/mydir/link");
+      expect(diagnosticsText()).toContain(localPath("/tmp/mydir", "link"));
       expect(diagnosticsText()).toContain("symbolic link");
       expect(shownMessages(vscode.window.showWarningMessage).join("\n")).toContain("skipped 1");
-      expect(sftp.upload).toHaveBeenCalledWith("srv-1", "/tmp/mydir/real.txt", "/home/dev/subdir/mydir/real.txt");
+      expect(sftp.upload).toHaveBeenCalledWith("srv-1", localPath("/tmp/mydir", "real.txt"), "/home/dev/subdir/mydir/real.txt");
     });
 
     it("a dropped path with no usable entry name is skipped with a warning, not silently", async () => {

@@ -69,6 +69,7 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
   private readonly sessionId = randomUUID();
   private stream?: Duplex;
   private connection?: SshConnection;
+  private pendingShell?: SshConnection;
   private disposed = false;
   private disconnected = false;
   private reconnecting = false;
@@ -192,6 +193,12 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     channel?.setWindow?.(dimensions.rows, dimensions.columns, 0, 0);
   }
 
+  private releasePendingShell(): void {
+    const pending = this.pendingShell;
+    this.pendingShell = undefined;
+    pending?.dispose();
+  }
+
   public markShuttingDown(reason: string): void {
     if (this.disposed || this.shuttingDown) {
       return;
@@ -200,6 +207,8 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     // Fence synchronous close callbacks during teardown from entering the
     // reconnectable-disconnect path.
     this.disconnected = true;
+    this.releasePendingShell();
+    this.releaseConnectFence();
     // Before the pause: see handleDisconnect.
     this.flushOutputDecoder();
     this.observerHub.pauseIntervalMacros();
@@ -225,6 +234,7 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
     }
     this.disposed = true;
     this.releaseConnectFence();
+    this.releasePendingShell();
     this.oscFilter.reset();
     // Dropped, not flushed: dispose is the tab closing on a live session (a
     // disconnect has already flushed and cleared it), so the character was cut
@@ -335,6 +345,7 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
 
   private async start(dimensions?: vscode.TerminalDimensions): Promise<void> {
     const generation = ++this.connectionGeneration;
+    this.releasePendingShell();
     // Before ANY acquire (see SshPtyCallbacks.captureConnectDescriptor).
     this.releaseConnectFence();
     this.connectFence = this.callbacks.captureConnectDescriptor?.();
@@ -458,6 +469,9 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
         return;
       }
 
+      // Authentication has finished, but the server can stall while opening
+      // a PTY. Closing this tab must release its lease even if no reply arrives.
+      this.pendingShell = connection;
       const stream = await connection.openShell({
         term: this.terminalType,
         rows: dimensions?.rows,
@@ -465,9 +479,9 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
       });
       if (this.disposed || this.shuttingDown || generation !== this.connectionGeneration) {
         stream.destroy();
-        connection.dispose();
         return;
       }
+      this.pendingShell = undefined;
       this.connection = connection;
       this.stream = stream;
       this.disconnected = false;
@@ -527,11 +541,10 @@ export class SshPty implements vscode.Pseudoterminal, vscode.Disposable {
         this.handleDisconnect(generation, "lost", error.message);
       });
     } catch (error) {
-      // A failed attempt has no session for a sweep to gate: stop watching.
+      // A superseded attempt no longer owns either the lease or the fence.
+      if (generation !== this.connectionGeneration) return;
       this.releaseConnectFence();
-      if (connection && this.connection !== connection) {
-        connection.dispose();
-      }
+      this.releasePendingShell();
       if (this.disposed || this.shuttingDown) {
         return;
       }

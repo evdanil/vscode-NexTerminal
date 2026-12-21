@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.8.332] — 2026-12-21
+
+### Fixed
+
+- **New File** now requests exclusive creation over SFTP. Folder and multi-item downloads preserve conflicting local files, folders and links even after **Overwrite All**.
+- Running a script with a profile ID shared by several eligible sessions now asks which terminal to use.
+- Closing a terminal while SSH opens a shell releases its connection lease. Shared tunnels follow the new transport after a channel-limit fallback.
+- Failed host-list imports keep unsaved devices out of the live inventory and attempt to restore the previous stored lists. **Replace** stops before clearing profiles if a non-empty server list has no valid entries.
+- **Replace** keeps unchanged tunnels visible to Stop and Restart. If a route or SSH endpoint changes under the same ID, it stops the previous listener.
+
+### Security
+
+- New session logs and transcripts request owner-only permissions on POSIX, including after rotation. Existing files and Windows permissions are unchanged.
+
 ## [2.8.331] — 2026-12-09
 
 ### Added
