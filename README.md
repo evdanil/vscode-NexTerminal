@@ -7,6 +7,32 @@ A full SSH + serial + port-forwarding client inside VS Code — without Remote-S
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/evgeny_danilchenko)
 
+## See Nexus Terminal in action
+
+**[Browse all 30 demos](docs/demos.md)**
+
+### Connect to a device over SSH
+
+Save a [connection profile](docs/ssh-and-telnet.md#add-a-server) and open a shell in the VS Code terminal. You don’t need to install an agent on the device.
+
+![Saving the Edge Router profile, connecting over SSH on port 2222 and listing files in the terminal](media/walkthrough/ssh-and-telnet.gif)
+
+### Manage remote files over SFTP
+
+Browse a server’s folders in the [SFTP File Explorer](docs/file-explorer.md) and open, upload or download files without leaving VS Code.
+
+![Expanding the configs folder and opening the file actions for edge-01.conf over SFTP](media/walkthrough/file-explorer.gif)
+
+### Reach a private dashboard through an SSH tunnel
+
+[Forward a local port](docs/port-forwarding.md#set-up-a-tunnel) through an SSH server to open an internal dashboard in your browser without exposing it to the public internet.
+
+![Setting up an SSH tunnel from localhost port 8443 to the dashboard’s HTTPS port 443 via Edge Router](media/walkthrough/port-forwarding.gif)
+
+[Browse all 30 demos](docs/demos.md) for more, including serial consoles, inventory sync and scripting.
+
+## What you can do with Nexus Terminal
+
 - **Replaces PuTTY + MobaXterm + SecureCRT + TeraTerm** — SSH, serial consoles, local shells, port forwarding, and SFTP live in one VS Code sidebar instead of four separate windows. → [Connectivity Hub](docs/connectivity-hub.md)
 - **Unlike Remote-SSH, nothing is installed on the remote.** A pure client: no `vscode-server` unpacked into the target, no node process on the far end — what you need on a Cisco switch, a shell-only bastion, or a change-controlled box. → [SSH and Telnet](docs/ssh-and-telnet.md)
 - **Bring your existing connections** — import profiles from your `~/.ssh/config` (keys and all), MobaXterm `.ini`, and SecureCRT XML exports, folder hierarchy preserved where the source has one. → [Import and Export](docs/import-export.md)
