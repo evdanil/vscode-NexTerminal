@@ -9,7 +9,7 @@ For the guided tour in desktop VS Code, run **Welcome: Open Walkthrough…** in 
 
 </details>
 
-Each guide has a **Watch** section with a short captioned demo. Expand it to watch and collapse it to hide the animation. The provider and hardware demos show setup with example values. Use your own endpoints, ports and credentials when you connect.
+**[Browse all 30 demos](demos.md)** or expand **Watch** in any guide for a short captioned demo. The provider and hardware demos show setup with example values. Use your own endpoints, ports and credentials when you connect.
 
 ## Connect
 

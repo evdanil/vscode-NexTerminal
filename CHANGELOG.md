@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.334] — 2026-12-24
+
+### Added
+
+- The README now shows SSH connections, SFTP file management and port forwarding in action. [Browse all 30 demos](https://github.com/evdanil/vscode-NexTerminal/blob/main/docs/demos.md) by topic and follow each one to its feature guide.
+
 ## [2.8.333] — 2026-12-21
 
 ### Changed
