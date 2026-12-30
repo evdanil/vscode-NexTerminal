@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.335] — 2026-12-30
+
+### Security
+
+- Updated `fast-xml-parser` to 5.12.2 and `fast-xml-builder` to 1.3.4 to address [XML element injection](https://github.com/NaturalIntelligence/fast-xml-builder/security/advisories/GHSA-q9w2-6w9v-7wcf). The SecureCRT importer only reads and validates XML, so it never calls the affected writer.
+- Updated `minimatch` to 11.0.31, `glob` to 15.0.20 and their dependencies to fix excessive CPU and memory use and cases where file searches could ignore exclusions. These packages run only during packaging and build cleanup.
+
 ## [2.8.334] — 2026-12-24
 
 ### Added
